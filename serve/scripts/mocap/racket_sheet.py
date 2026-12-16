@@ -39,7 +39,7 @@ def main():
     fit = json.load(open(os.path.join(work, "fit3d.json")))
     fitted = json.load(open(sys.argv[4] if len(sys.argv) > 4 else os.path.join(work, "racket3d.json")))
     rk = fitted["frames"]
-    model = Model(json.load(open(os.path.join(work, "grip_rest.json"))), fitted.get("roll", 0.0), fitted.get("yaw", 0.0))
+    model = Model(json.load(open(os.path.join(work, "grip_rest.json"))))
     ball = json.load(open(os.path.join(work, "ball3d.json")))
     tiles = []
     for i in frames:
@@ -47,7 +47,7 @@ def main():
         P = fit["frames"][i]["points"]
         W, E = np.array(P["wrist_R"]), np.array(P["elbow_R"])
         D = rot(np.array(rk[i]["D"]))
-        RC = model.in_hand(rk[i].get("yaw", fitted.get("yaw", 0.0)))
+        RC = model.in_hand(rk[i].get("roll", fitted.get("roll", 0.0)), rk[i].get("yaw", fitted.get("yaw", 0.0)))
         pr = lambda X: tr.project(i, np.atleast_2d(X))
         head = pr(model.pts(D, W, OUTLINE, RC))
         ctr3 = model.pts(D, W, CENTRE[None], RC)[0]

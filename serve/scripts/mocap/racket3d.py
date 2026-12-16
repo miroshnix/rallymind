@@ -8,15 +8,20 @@ serving grip, GRIP: what fits the whole clip best), at the wrist the body fit fo
   * the marks read off the frames by eye (racket_marks.json): the blade's tip, the ends of its
     head where it is edge-on, which rubber shows;
   * at contact the ball (ball3d.py) lies on the forehand rubber;
-  * a wrist that bends no more than a wrist does, and turns smoothly from frame to frame.
+  * a wrist that bends no more than a wrist does, and turns smoothly from frame to frame;
+  * the racket out of the table.
 
-Fan holds the racket loosely to serve, between thumb and forefinger: in the forward swing it pivots
-in his fingers, in its own plane, by PIVOT degrees from YAW_DEG between frames FROM and TO (the
-contact frames cannot be met within a wrist's range otherwise, and the follow-through would turn his
-forearm as far as it goes). Every frame's turn is solved at last with all the others, the change of
-the racket's turn from frame to frame held small.
+Fan serves with a pinch grip: his thumb along the forehand rubber and his forefinger on the
+backhand pinch the blade at its throat (PINCH), the other fingers off the handle. Every turn of the
+racket in his hand is about that pinch: the serving grip (ROLL_DEG about the handle, YAW_DEG in the
+racket's plane), the pivot in his fingers in the forward swing (PIVOT degrees more between frames
+FROM and TO: the contact frames cannot be met within a wrist's range otherwise), and the regrip after
+the serve, back to the rally grip between frames R_FROM and R_TO (the video shows it there). Every
+frame's turn is solved at last with all the others, the change of the racket's turn from frame to
+frame held small, and the racket never goes into the table (the long lens cannot tell whether the
+hanging blade is over the table or short of it).
 
-  python3 -I scripts/mocap/racket3d.py VIDEO_DIR [ROLL_DEG] [OUT.json] [YAW_DEG] [PIVOT:FROM:TO]
+  python3 -I scripts/mocap/racket3d.py VIDEO_DIR [ROLL_DEG] [OUT.json] [YAW_DEG] [PIVOT:FROM:TO] [R_FROM:R_TO]
 writes VIDEO_DIR/work/racket3d.json
 """
 import json
@@ -28,16 +33,20 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import camtools as ct  # noqa: E402
-from fit3d import rot, log  # noqa: E402
+from fit3d import rot, log, TABLE  # noqa: E402
 
-# Fan's serving grip from the topspin grip, degrees: rolled about the handle, turned in the racket's
-# plane, and pivoting in his fingers by pivot[0] more between video frames pivot[1] and pivot[2]
-GRIP = {"roll": 70.0, "yaw": -20.0, "pivot": (55.0, 130.0, 140.0)}
+# Fan's serving grip from the topspin grip, degrees, about the pinch: rolled about the handle, turned
+# in the racket's plane, pivoting in his fingers by pivot[0] more between video frames pivot[1] and
+# pivot[2], and turned back to the rally grip between frames regrip[0] and regrip[1]
+GRIP = {"roll": 75.0, "yaw": -40.0, "pivot": (25.0, 130.0, 140.0), "regrip": (160.0, 188.0)}
 HEAD_C, HW, HH, EXP = 0.178, 0.0755, 0.0790, 2.35
+PINCH = np.array([0.0, 0.095, 0.0])     # where the thumb and forefinger pinch the blade (racket frame)
 TIP = np.array([0, HEAD_C + HH, 0])
 THROAT = np.array([0, HEAD_C - HH, 0])
 CENTRE = np.array([0, HEAD_C, 0])
 R_BALL = 0.020
+RUBBER = 0.0069                 # the forehand rubber's face over the blade's middle plane
+SIG_CONTACT, SWEET = 0.003, 0.05
 SIG_TIP = 12.0          # px, a mark read by eye
 SIG_ELL_C, SIG_ELL_AX = 6.0, 5.0
 BLUR = 4.0              # px: racket_track.py's blob takes in the head's blurred edge
@@ -50,6 +59,54 @@ FAST = range(118, 152)  # the swing and its follow-through: the racket turns fas
 # the next, degrees, in the swing and elsewhere (a frame-by-frame fit jumps where a blade seen
 # edge-on reads either way)
 TURN_CHANGE = {"fast": 8.0, "slow": 1.5}
+CLEAR, SIG_TABLE = 0.010, 0.003   # m: the racket stays this far out of the table (the rig reaches the fit to a few mm)
+
+
+def grip_at(i, g):
+    """The racket's turn in the fingers at video frame i (may be fractional): (roll, yaw), degrees."""
+    def ss(a, b):
+        t = min(1.0, max(0.0, (i - a) / (b - a)))
+        return t * t * (3 - 2 * t)
+    a, f0, f1 = g["pivot"]
+    back = 1.0 - ss(*g["regrip"])
+    return g["roll"] * back, (g["yaw"] + a * ss(f0, f1)) * back
+
+
+def racket_points():
+    """Points on the racket (its own frame): the head's outline on both rubbers and the handle's edges."""
+    t = np.linspace(0, 2 * np.pi, 32, endpoint=False)
+    c, s_ = np.cos(t), np.sin(t)
+    x = HW * np.sign(c) * np.abs(c) ** (2 / EXP)
+    y = HEAD_C + HH * np.sign(s_) * np.abs(s_) ** (2 / EXP)
+    pts = [np.stack([x, y, np.full_like(x, z)], 1) for z in (-0.0075, 0.0075)]
+    yy = np.linspace(0, 0.1, 11)
+    for hx, hz in ((-0.0125, -0.0115), (0.0125, -0.0115), (-0.0125, 0.0115), (0.0125, 0.0115)):
+        pts.append(np.stack([np.full_like(yy, hx), yy, np.full_like(yy, hz)], 1))
+    return np.concatenate(pts)
+
+
+RACKET_PTS = racket_points()
+
+
+def racket_sdf(Q):
+    """How far points (racket frame, rows) are from the racket's surface, negative inside: the blade
+    with its rubbers (a slab inside the head's outline) and the handle (a box from the butt to the
+    throat)."""
+    s = ((np.abs(Q[:, 0]) / HW) ** EXP + (np.abs(Q[:, 1] - HEAD_C) / HH) ** EXP) ** (1.0 / EXP)
+    d_in, d_z = (s - 1.0) * 0.077, np.abs(Q[:, 2]) - 0.0069
+    blade = np.where((d_in <= 0) & (d_z <= 0), np.maximum(d_in, d_z),
+                     np.hypot(np.maximum(d_in, 0.0), np.maximum(d_z, 0.0)))
+    d = np.abs(Q - [0.0, 0.05, 0.0]) - [0.0125, 0.05, 0.0115]
+    out = np.linalg.norm(np.maximum(d, 0.0), axis=1)
+    handle = np.where(out > 0, out, d.max(1))
+    return np.minimum(blade, handle)
+
+
+def table_depths(Pw):
+    """How far each world point is inside the table (its top and what is under it), CLEAR included."""
+    hx, hy, top = TABLE
+    ins = np.minimum(np.minimum(hx + CLEAR - np.abs(Pw[:, 0]), hy + CLEAR - np.abs(Pw[:, 1])), top + CLEAR - Pw[:, 2])
+    return np.maximum(ins, 0.0) * (Pw[:, 2] > 0.0)
 
 
 def outline(n=24):
@@ -74,19 +131,13 @@ def rot_frames(a0, b0, a1, b1):
 
 
 class Model:
-    def __init__(self, grip, roll_deg=0.0, yaw_deg=0.0):
+    def __init__(self, grip):
         M = np.array(grip["racket_rest"])
         self.Rr, self.tr = M[:3, :3], M[:3, 3]
-        # a serving grip: the racket turned in the fingers about its handle (its own y axis, through
-        # the butt) by roll_deg from the topspin grip; the hand holds the butt where it held it
-        # and turned in its own plane (about its face's normal, through the butt) by yaw_deg: the
-        # head pointing further down the fingers or up toward the thumb
-        c, s_ = math.cos(math.radians(roll_deg)), math.sin(math.radians(roll_deg))
-        cy, sy = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
-        self.roll, self.yaw = roll_deg, yaw_deg
-        self.Rroll = self.Rr @ np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]])
-        self.RrC = self.in_hand(yaw_deg)
         self.W0 = np.array(grip["wrist"])
+        # the pinch in the hand at rest, from the wrist: every turn of the racket in the fingers
+        # (in_hand) leaves it where the topspin grip has the throat
+        self.pc = self.Rr @ PINCH + self.tr - self.W0
         self.E0, self.S0 = np.array(grip["elbow"]), np.array(grip["shoulder"])
         self.fr0 = (self.W0 - self.E0) / np.linalg.norm(self.W0 - self.E0)
         ur = (self.E0 - self.S0) / np.linalg.norm(self.E0 - self.S0)
@@ -101,19 +152,29 @@ class Model:
         ey = np.cross(ez, ex)
         self.B = np.stack([ex, ey / np.linalg.norm(ey), ez], 1)   # the wrist's rest axes: x (deviation), y ~ forearm (twist), z (flexion)
 
-    def in_hand(self, yaw_deg):
-        """The racket's turn at rest with the grip rolled and turned in its plane by yaw_deg."""
+    def hand_clear(self, hand, RC, near=0.03):
+        """How far the racket held as RC keeps out of the hand's own volume (hand_rest.json: the palm,
+        the thumb's base, the wrist), metres, negative where it goes in; the hand's points within
+        `near` of the pinch are where the thumb and forefinger hold it, and do not count."""
+        P, r = hand
+        pw = self.W0 + self.pc
+        keep = np.linalg.norm(P - pw, axis=1) > near
+        Q = (P[keep] - pw) @ RC + PINCH          # RC.T @ (p - pinch), row by row
+        return float((racket_sdf(Q) - r[keep]).min())
+
+    def in_hand(self, roll_deg, yaw_deg):
+        """The racket's turn at rest with the grip rolled about its handle by roll_deg and turned in its
+        own plane by yaw_deg (the head further down the fingers or up toward the thumb)."""
+        c, s_ = math.cos(math.radians(roll_deg)), math.sin(math.radians(roll_deg))
         cy, sy = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
-        return self.Rroll @ np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
+        return self.Rr @ np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]]) @ np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]])
 
-    def pts(self, D, W, X, RC=None):
+    def pts(self, D, W, X, RC):
         """Racket points X (its own frame) in the world for the hand turned by D (a 3x3) at wrist W,
-        the racket held as RC (in_hand) or the grip's own way."""
-        RC = self.RrC if RC is None else RC
-        return W + (D @ (RC @ X.T + (self.tr - self.W0)[:, None])).T
+        the racket held as RC (in_hand), turned about the pinch."""
+        return W + (D @ (RC @ (X - PINCH).T + self.pc[:, None])).T
 
-    def normal(self, D, RC=None):
-        RC = self.RrC if RC is None else RC
+    def normal(self, D, RC):
         return D @ RC[:, 2]               # the forehand rubber's outward normal (Fan's black one)
 
     def wrist_angles(self, D, S, E, W):
@@ -166,9 +227,10 @@ def ellipse_of(P2):
     return m, math.sqrt(2 * max(ev[1], 1e-9)), math.sqrt(2 * max(ev[0], 1e-9)), evec[:, 1]
 
 
-def whole_sequence(RV, frame_res, n, iters=12):
-    """Every frame's turn solved together: each frame's own terms, and the change of the racket's
-    turn per frame (its angular velocity, in the world) from one frame to the next held small."""
+def whole_sequence(RV, frame_res, n, iters=12, pair=None):
+    """Every frame's turn solved together: each frame's own terms, the change of the racket's turn
+    per frame (its angular velocity, in the world) from one frame to the next held small, and
+    `pair` = (k, rows(x_k, x_k+1)): terms on two frames together (the ball on the rubber between them)."""
     x = np.array(RV, float)
 
     def smooth_rows(x):
@@ -180,7 +242,11 @@ def whole_sequence(RV, frame_res, n, iters=12):
         return out
 
     def cost(x):
-        return sum(float(r @ r) for r in (frame_res(i, x[i]) for i in range(n))) + sum(float(r @ r) for r in smooth_rows(x))
+        c = sum(float(r @ r) for r in (frame_res(i, x[i]) for i in range(n))) + sum(float(r @ r) for r in smooth_rows(x))
+        if pair is not None:
+            r = pair[1](x[pair[0]], x[pair[0] + 1])
+            c += float(r @ r)
+        return c
     c0 = cost(x)
     lam = 1e-3
     for _ in range(iters):
@@ -214,6 +280,23 @@ def whole_sequence(RV, frame_res, n, iters=12):
                 g[3 * m:3 * m + 3] += Jm.T @ S0[k - 1]
                 for m2, Jm2 in blocks:
                     A[3 * m:3 * m + 3, 3 * m2:3 * m2 + 3] += Jm.T @ Jm2
+        if pair is not None:
+            k, rows = pair
+            r0 = rows(x[k], x[k + 1])
+            blocks = []
+            for m in (k, k + 1):
+                Jm = np.empty((len(r0), 3))
+                for j in range(3):
+                    d = np.zeros(3)
+                    d[j] = 1e-6
+                    xs = [x[k], x[k + 1]]
+                    xs[m - k] = xs[m - k] + d
+                    Jm[:, j] = (rows(*xs) - r0) / 1e-6
+                blocks.append((m, Jm))
+            for m, Jm in blocks:
+                g[3 * m:3 * m + 3] += Jm.T @ r0
+                for m2, Jm2 in blocks:
+                    A[3 * m:3 * m + 3, 3 * m2:3 * m2 + 3] += Jm.T @ Jm2
         while lam < 1e8:
             step = np.linalg.solve(A + lam * np.diag(np.diag(A)) + 1e-9 * np.eye(3 * n), -g)
             xn = x + step.reshape(n, 3)
@@ -240,7 +323,14 @@ def main():
     fit = json.load(open(os.path.join(work, "fit3d.json")))
     yaw = float(sys.argv[4]) if len(sys.argv) > 4 else GRIP["yaw"]
     pivot = [float(v) for v in sys.argv[5].split(":")] if len(sys.argv) > 5 else list(GRIP["pivot"])
-    model = Model(json.load(open(os.path.join(work, "grip_rest.json"))), roll, yaw)
+    regrip = [float(v) for v in sys.argv[6].split(":")] if len(sys.argv) > 6 else list(GRIP["regrip"])
+    g = {"roll": roll, "yaw": yaw, "pivot": pivot, "regrip": regrip}
+    model = Model(json.load(open(os.path.join(work, "grip_rest.json"))))
+    hand_path = os.path.join(work, "hand_rest.json")
+    hand = None
+    if os.path.exists(hand_path):
+        hj = json.load(open(hand_path))
+        hand = (np.array(hj["points"]), np.array(hj["radii"]))
     auto = json.load(open(os.path.join(work, "racket2d.json")))
     here = os.path.dirname(os.path.abspath(__file__))
     marks = json.load(open(os.path.join(here, "racket_marks.json")))["marks"]
@@ -254,12 +344,8 @@ def main():
     def proj(i, X):
         return tr.project(i, np.atleast_2d(X))
 
-    def yaw_at(i):
-        a, f0, f1 = pivot
-        t = min(1.0, max(0.0, (i - f0) / (f1 - f0)))
-        return yaw + a * t * t * (3 - 2 * t)
-    YAWS = [yaw_at(i) for i in range(n)]
-    RC = [model.in_hand(y) for y in YAWS]
+    GRIPS = [grip_at(i, g) for i in range(n)]
+    RC = [model.in_hand(*gr) for gr in GRIPS]
 
     # observations per frame
     obs = [dict() for _ in range(n)]
@@ -376,6 +462,7 @@ def main():
             put("ball side", max(0.0, 0.5 * r_px * np.linalg.norm(perp) - perp @ side) / L / 3.5)
         for name, v, (lo, hi) in zip(LIMITS, model.wrist_angles(D, S[i], E[i], W[i]), LIMITS.values()):
             put(name, max(0.0, lo - v, v - hi) / SIG_LIMIT)
+        put("table", table_depths(model.pts(D, W[i], RACKET_PTS, Rc)) / SIG_TABLE)
         if nbr is not None:
             sig = math.radians(10 if i in FAST else 3)
             put("smooth", log(nbr.T @ D) / sig)
@@ -461,7 +548,26 @@ def main():
             else:
                 mid = rot(RV[i + 1 if i == 0 else i - 1])
             RV[i], _ = solve(i, RV[i], mid, iters=10)
-    RV = whole_sequence(RV, lambda i, x: residuals(i, x, None), n)
+    # the ball on the forehand rubber at the moment of contact (between two frames: the racket there is
+    # the frames' turns and wrists in between, as ball3d.py takes it), where ball3d.py last put the
+    # ball's flight; the ball's depth along the camera's ray is no surer than the racket's, so the two
+    # fits are run in turn until they agree
+    k0, a_c = int(math.floor(fc)), fc - math.floor(fc)
+    RC_c = model.in_hand(*grip_at(fc, g))
+    W_c = W[k0] + a_c * (W[k0 + 1] - W[k0])
+
+    def on_rubber(x0, x1):
+        D0 = rot(x0)
+        D = D0 @ rot(a_c * log(D0.T @ rot(x1)))
+        ctr = model.pts(D, W_c, CENTRE[None], RC_c)[0]
+        nf = model.normal(D, RC_c)
+        d = (Pc - ctr) @ nf
+        return np.array([(d - R_BALL - RUBBER) / SIG_CONTACT,
+                         max(0.0, np.linalg.norm((Pc - ctr) - d * nf) - SWEET) / SIG_CONTACT])
+    RV = whole_sequence(RV, lambda i, x: residuals(i, x, None), n, pair=(k0, on_rubber))
+    r_c = on_rubber(RV[k0], RV[k0 + 1]) * SIG_CONTACT
+    print("the ball at contact (frame %.2f): %.1f mm off the forehand rubber, %.1f cm past the sweet spot's edge"
+          % (fc, 1000 * r_c[0], 100 * r_c[1]))
     # report
     errs = []
     rows = []
@@ -485,7 +591,7 @@ def main():
         if "ellipse" in o:
             c, a_, b_, ang = o["ellipse"]
             seen_here["ellipse"] = [c.tolist(), a_, b_, ang]
-        rows.append({"i": i, "D": RV[i].tolist(), "yaw": YAWS[i], "tip": tip.tolist(), "centre": ctr.tolist(), "normal": model.normal(D, RC[i]).tolist(),
+        rows.append({"i": i, "D": RV[i].tolist(), "roll": GRIPS[i][0], "yaw": GRIPS[i][1], "tip": tip.tolist(), "centre": ctr.tolist(), "normal": model.normal(D, RC[i]).tolist(),
                      "pron": pr, "flex": fl, "dev": dv, "tip_err_px": e, "seen": seen_here})
     print("tip marks: median miss %.1f px, worst %.1f px" % (np.median(errs), max(errs)))
     for i in [int(x) for x in os.environ.get("RACKET_DEBUG", "").split(",") if x]:
@@ -524,9 +630,17 @@ def main():
             total[k_] = total.get(k_, 0.0) + v_
             phases[ph] = phases.get(ph, 0.0) + v_
     cost = sum(total.values())
-    print("roll %+.0f yaw %+.0f pivot %s: cost %.0f | %s | %s" % (roll, yaw, pivot, cost, ", ".join("%s %.0f" % kv for kv in sorted(total.items(), key=lambda kv: -kv[1])),
+    deep = max(float(table_depths(model.pts(rot(RV[i]), W[i], RACKET_PTS, RC[i])).max()) for i in range(n))
+    print("deepest into the table (with %.0f mm clear): %.1f mm" % (1000 * CLEAR, 1000 * deep))
+    in_hand = None
+    if hand is not None:
+        cl = [model.hand_clear(hand, RC[i]) for i in range(n)]
+        k_ = int(np.argmin(cl))
+        in_hand = cl[k_]
+        print("the racket keeps %.1f mm out of the palm, the thumb's base and the wrist (least at frame %d)" % (1000 * in_hand, k_))
+    print("roll %+.0f yaw %+.0f pivot %s regrip %s: cost %.0f | %s | %s" % (roll, yaw, pivot, regrip, cost, ", ".join("%s %.0f" % kv for kv in sorted(total.items(), key=lambda kv: -kv[1])),
                                               ", ".join("%s %.0f" % kv for kv in phases.items())))
-    json.dump({"roll": roll, "yaw": yaw, "pivot": pivot, "cost": cost, "cost_terms": total, "cost_phases": phases, "frames": rows}, open(out, "w"), indent=1)
+    json.dump({"roll": roll, "yaw": yaw, "pivot": pivot, "regrip": regrip, "pinch": PINCH.tolist(), "hand_clear": in_hand, "cost": cost, "cost_terms": total, "cost_phases": phases, "frames": rows}, open(out, "w"), indent=1)
     print("wrote", out)
 
 

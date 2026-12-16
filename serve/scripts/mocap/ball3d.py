@@ -34,7 +34,7 @@ SIG_REACH = 0.005     # the racket shows nearly its whole length then: the ball 
 # once the racket is fitted (racket3d.py), the ball at contact lies on its forehand rubber instead,
 # near the middle of the head: how deep the toss goes is all but free in the image, so this costs
 # the track nothing and puts ball and racket together in 3D
-RUBBER = 0.0035       # the rubber over the blade's face plane, m
+RUBBER = 0.0069       # the forehand rubber's face over the blade's middle plane, m (as racket3d.py and the rig have it)
 SIG_FACE = 0.003
 SWEET = 0.05          # how far from the head's centre along the face the ball may be met, m
 
@@ -242,18 +242,19 @@ def main():
     racket = None
     if os.path.exists(rk_path):
         rk = json.load(open(rk_path))
-        model = Model(json.load(open(os.path.join(work, "grip_rest.json"))), rk.get("roll", 0.0), rk.get("yaw", 0.0))
+        model = Model(json.load(open(os.path.join(work, "grip_rest.json"))))
         D_R = [rot(np.array(f["D"])) for f in rk["frames"]]
-        Y_R = [f.get("yaw", rk.get("yaw", 0.0)) for f in rk["frames"]]     # the racket pivoting in the fingers
+        # the racket's turn in the fingers, frame by frame (it pivots there through the swing)
+        G_R = [(f.get("roll", rk.get("roll", 0.0)), f.get("yaw", rk.get("yaw", 0.0))) for f in rk["frames"]]
 
         def racket(fr):
             """The racket's head centre and forehand normal at (fractional) frame fr."""
             k = int(np.floor(fr))
             D = D_R[k] @ rot((fr - k) * log(D_R[k].T @ D_R[k + 1]))
-            RC = model.in_hand(Y_R[k] + (fr - k) * (Y_R[k + 1] - Y_R[k]))
+            RC = model.in_hand(*(a + (fr - k) * (b - a) for a, b in zip(G_R[k], G_R[k + 1])))
             return model.pts(D, wrist_at(fr), CENTRE[None], RC)[0], model.normal(D, RC)
-        print("the contact goes on the fitted racket's forehand rubber (grip roll %.0f, turned %.0f in its plane at contact)"
-              % (rk.get("roll", 0.0), Y_R[int(round(contact))]))
+        print("the contact goes on the fitted racket's forehand rubber (the grip rolled %.0f and turned %.0f in its plane at contact)"
+              % G_R[int(round(contact))])
 
     def serve(x):
         p0, v0, dt = x[:3], x[3:6], x[6]

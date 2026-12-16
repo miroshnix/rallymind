@@ -35,7 +35,7 @@ Serve (run from `serve/`; needs Blender 5.3 and ffmpeg):
 
 - The Python with numpy is Blender's: `/Applications/Blender.app/Contents/Resources/5.3/python/bin/python3.13 -I`. The system `python3` has no numpy.
 - Blender modes: `/Applications/Blender.app/Contents/MacOS/Blender -b ~/Documents/TableTennisTopspin/TableTennisTopspin.blend --python-exit-code 1 --python scripts/mocap_serve.py -- <mode>`. The modes are listed in the script's header.
-- The video pipeline is `scripts/mocap/`: fit3d → fit_recovery → clean3d → racket3d → ball3d → ball_anim. Its outputs go to `video/real/fan_backspin/work/`.
+- The video pipeline is `scripts/mocap/`: fit3d → fit_recovery → clean3d → racket3d ⇄ ball3d (run in turn three times: each reads the other's result) → ball_anim. Blender steps around it: `scripts/pinch_grip.py -- export_hand` (the hand's volume the racket stays out of) before racket3d, `pinch_grip.py -- fit` (the pinch's fingers) and `mocap_serve.py -- fit_free_hand` (the free hand's turn from Vision's hand points) after. Their outputs go to `video/real/fan_backspin/work/` (the pinch's fingers to `scripts/mocap/pinch_fingers.json`).
 - The clips:
   - `scripts/mocap_preview.sh` renders the four-camera preview;
   - then `scripts/mocap_compare.sh` builds the video/overlay/model comparison. It needs the preview's `events.json` for its sound.

@@ -19,6 +19,11 @@
 #   final_sheet [t,t,..]  stills of the whole sequence at those serve times from four cameras
 #   check_handover [t0,t1]  without rendering: how exactly the handover rebuilds the poses it starts
 #             and ends with, and the largest jumps in the joints' speeds every 1/240 s
+#   check_table  without rendering: whether any point of the racket goes into the table, every 1/240 s
+#   arm_l [from to]  the free arm every second video frame: its bend, its turns and how much of the
+#             palm the camera sees
+#   fit_free_hand  fits the free hand's turn to Vision's points of it into
+#             video/real/fan_backspin/work/free_hand.json (any mode does it when that file is missing)
 import bpy, os, sys, json, math, time
 SERVE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVE_KIND = "mocap"
@@ -41,16 +46,19 @@ NV = len(FIT["frames"])
 DT = BA["dt"]                  # real seconds per video frame (the clip is about 4x slower than life)
 KC = BA["contact_frame"]       # the video frame of contact (fractional)
 K_REL = BA["release_frame"]    # the ball leaves the palm
-ROLL = RK["roll"]              # the serving grip: the racket turned in the fingers about its handle
-# and turned in its own plane, frame by frame: it pivots in his fingers through the swing (racket3d.py)
-YAWS = [fr.get("yaw", RK.get("yaw", 0.0)) for fr in RK["frames"]]
+# the racket in his fingers, frame by frame (racket3d.py): the pinch grip (rolled about the handle and
+# turned in the racket's plane), pivoting in the pinch through the swing and turned back to the rally
+# grip after the serve (the regrip), every turn about the pinch, where his thumb and forefinger hold it
+GRIPS = [(fr.get("roll", RK["roll"]), fr.get("yaw", RK.get("yaw", 0.0))) for fr in RK["frames"]]
+PINCH = Vector(RK.get("pinch", (0.0, 0.0, 0.0)))
+R_FROM, R_TO = RK.get("regrip", (NV, NV))
 
 
-def yaw_of(kf):
-    """The grip's turn in the racket's plane at (fractional) video frame kf."""
-    k = min(max(int(math.floor(kf)), 0), len(YAWS) - 2)
+def grip_of(kf):
+    """The grip (roll, yaw), degrees, at (fractional) video frame kf."""
+    k = min(max(int(math.floor(kf)), 0), len(GRIPS) - 2)
     a = min(max(kf - k, 0.0), 1.0)
-    return YAWS[k] + a * (YAWS[k + 1] - YAWS[k])
+    return tuple(g0 + a * (g1 - g0) for g0, g1 in zip(GRIPS[k], GRIPS[k + 1]))
 LIMBS = ("elbow_L", "wrist_L", "elbow_R", "wrist_R", "knee_L", "ankle_L", "knee_R", "ankle_R")
 TIP_LOCAL, CENTRE_LOCAL = Vector((0, 0.257, 0)), Vector((0, 0.178, 0))
 RUBBER_Z = 0.0069              # the forehand rubber's face over the blade's middle plane (local +z)
@@ -264,8 +272,7 @@ L_PALM0 = L_LONG0.cross((_r - L_LONG0 * _r.dot(L_LONG0)).normalized()).normalize
 PALM_OUT = 0.035                          # the ball's centre off the palm
 SIG_HOLD_PX = 3.0
 HOLD_BLEND = 8                            # frames before the release over which the ball meets its flight
-FREE_BLEND = 24                           # frames after the release over which the hand relaxes
-RELAXED_L = (25.0, 10.0, 0.0)             # the free hand after the toss: pronation, flexion, deviation
+FREE_BLEND = 16                           # frames after the release over which the hand turns from the hold to the fitted turn
 
 
 def hand_rot_L(long_dir, palm_dir):
@@ -396,12 +403,235 @@ FEET = solve_feet()
 
 
 # --- one pose ---------------------------------------------------------------------------------
-FLAT_FINGERS_L = {n: (fq(x=4) if n.startswith("finger1") else fq(x=2)) for n in RELAXED_FINGERS_L}
+# the free hand open and flat, as the video shows it from the toss on (the ball on the open palm, the
+# fingers straight and together, the thumb free): the rig's rest hand is curled (its knuckles bent
+# 19-28 deg, the fingers spread), so each finger is straightened into the palm's plane (4 deg toward
+# the palm at the knuckle, 6 and 4 at the next joints) and turned to its neighbour, tips about 2 cm
+# apart; fitted on the rig by hand, the side turns of the index and little finger at their 25 deg bound
+FLAT_FINGERS_L = {
+    "finger1-1.L": fq(x=4), "finger1-2.L": fq(x=4), "finger1-3.L": fq(x=4),
+    "finger2-1.L": fq(x=-2, z=-25), "finger2-2.L": fq(x=-6), "finger2-3.L": fq(x=-4),
+    "finger3-1.L": fq(x=-17), "finger3-2.L": fq(x=-1), "finger3-3.L": fq(x=-4),
+    "finger4-1.L": fq(x=-20, z=14), "finger4-2.L": fq(x=-2), "finger4-3.L": fq(x=-3),
+    "finger5-1.L": fq(x=-17, z=25), "finger5-2.L": fq(x=-5), "finger5-3.L": fq(x=7),
+}
+assert set(FLAT_FINGERS_L) == set(RELAXED_FINGERS_L)
+# it stays so while the straight arm swings back behind him, and relaxes only once the arm bends:
+# halfway to the topspin's relaxed hand by video frame FINGERS_EASED[1]; the handover takes it the
+# rest of the way
+FINGERS_EASED = (160.0, 200.0)
 
 
 def fingers_L(kf):
-    f = smooth01((t_of(kf) - BA["t_release"] - 0.02) / 0.25)
+    f = 0.5 * smooth01((kf - FINGERS_EASED[0]) / (FINGERS_EASED[1] - FINGERS_EASED[0]))
     return {n: FLAT_FINGERS_L[n].slerp(RELAXED_FINGERS_L[n], f) for n in RELAXED_FINGERS_L}
+
+
+# the racket hand: Fan's pinch (scripts/pinch_grip.py fits it to the racket as racket3d.py holds it)
+# until the regrip, where the three fingers off the handle open while the racket turns back in the
+# pinch, then close round the handle in the rally grip, as the thumb and forefinger move to theirs
+PINCH_FINGERS = {n: Quaternion(q) for n, q in
+                 json.load(open(os.path.join(SERVE, "scripts", "mocap", "pinch_fingers.json")))["fingers"].items()}
+OFF_HANDLE = ("finger3", "finger4", "finger5")
+OPEN_R = {n: fq(x=5 if n.endswith("-3.R") else 10) for n in GRIP_FINGERS if n.startswith(OFF_HANDLE)}
+
+
+def fingers_R(kf):
+    s = (kf - R_FROM) / (R_TO - R_FROM)
+    if s <= 0.0:
+        return dict(PINCH_FINGERS)
+    if s >= 1.0:
+        return dict(GRIP_FINGERS)
+    out = {}
+    for n, q in GRIP_FINGERS.items():
+        p = PINCH_FINGERS.get(n, q)
+        if n in OPEN_R:
+            out[n] = p.slerp(OPEN_R[n], smooth01(2 * s)) if s < 0.5 else OPEN_R[n].slerp(q, smooth01(2 * s - 1))
+        else:
+            out[n] = p.slerp(q, smooth01(s))
+    return out
+
+
+def hand_fingers(kf):
+    return {**fingers_L(kf), **fingers_R(kf)}
+
+
+# the free hand's turn after the toss, as the video shows it: Vision sees the free hand's 21 points (its
+# wrist, knuckles, finger joints, tips and thumb) while the arm is up and again once it has come round
+# beside his hip, and the hand's turn against its forearm (pronation, flexion, deviation) is fitted to
+# them frame by frame, the hand as fingers_L has it then (open and flat, later half relaxed) turned
+# about the wrist the arm fit puts where the video has it; while the trunk hides the arm the turn goes
+# from one fit to the other, and after the last it is kept for the handover. The fit is kept in
+# work/free_hand.json (mode fit_free_hand redoes it)
+FREE_JSON = os.path.join(WORK, "free_hand.json")
+VISION_L = {"VNHLKWRI": ("wrist.L", 0),
+            "VNHLKTCMC": ("finger1-1.L", 0), "VNHLKTMP": ("finger1-2.L", 0), "VNHLKTIP": ("finger1-3.L", 0),
+            "VNHLKTTIP": ("finger1-3.L", 1)}
+for _c, _f in zip("IMRP", "2345"):
+    VISION_L.update({"VNHLK%sMCP" % _c: ("finger%s-1.L" % _f, 0), "VNHLK%sPIP" % _c: ("finger%s-2.L" % _f, 0),
+                     "VNHLK%sDIP" % _c: ("finger%s-3.L" % _f, 0), "VNHLK%sTIP" % _c: ("finger%s-3.L" % _f, 1)})
+THUMB_W = 0.5                             # the thumb's points count half: Fan's thumb is freer than the rig's
+FREE_FIT = ((K_REL + 12, 124), (161, 188))   # video frames Vision sees the free hand sharp in (from 189 it mixes its sides up)
+FREE_GRID = (np.arange(-90.0, 90.1, 2.5), np.arange(-60.0, 60.1, 2.5), np.arange(-35.0, 30.1, 2.5))   # within the joints' ranges
+SIG_FLEX, SIG_DEV, PRIOR_PX2 = 40.0, 30.0, 20.0   # the wrist prefers neutral: this costs PRIOR_PX2 px^2 at 1 sigma
+SMOOTH_PX2 = 0.3                          # px^2 per deg^2 off the mean of the neighbouring frames' turns
+
+
+def _free_hand_fit():
+    """Fits the free hand's turn against its forearm to Vision's points of it, every video frame where
+    it sees the hand (scaled by a hand size fitted once), smoothed across frames by iterated
+    conditional modes on the grid FREE_GRID; returns per-frame (pronation, flexion, deviation)."""
+    kp = json.load(open(os.path.join(WORK, "kp_full.json")))["frames"]
+    rig = rest.rig
+    saved = {pb.name: (pb.rotation_quaternion.copy(), pb.location.copy()) for pb in rig.pose.bones}
+    keys = list(VISION_L)
+    Mw = rig.matrix_world
+    offsets = {}
+
+    def hand_offsets(kf):
+        """The hand's points about its wrist at rest, its fingers as fingers_L has them at kf."""
+        key = round(0.5 * smooth01((kf - FINGERS_EASED[0]) / (FINGERS_EASED[1] - FINGERS_EASED[0])), 3)
+        if key not in offsets:
+            for pb in rig.pose.bones:
+                pb.rotation_quaternion, pb.location = Quaternion(), Vector()
+            for n, q in fingers_L(kf).items():
+                rig.pose.bones[n].rotation_quaternion = q
+            bpy.context.view_layer.update()
+            P0 = {q: Mw @ (rig.pose.bones[b].tail if e else rig.pose.bones[b].head) for q, (b, e) in VISION_L.items()}
+            offsets[key] = np.array([list(P0[q] - P0["VNHLKWRI"]) for q in keys[1:]])   # (20, 3), rest world
+        return offsets[key]
+    wscale = np.array([THUMB_W if k.startswith("VNHLKT") else 1.0 for k in keys[1:]])
+    m = rest.R["wrist.L"].to_matrix()
+    fr = (rest.H["wrist.L"] - rest.H["lowerarm01.L"]).normalized()
+    axes = [np.array(list(v)) for v in (fr, m.col[2], m.col[0])]
+
+    def rots(axis, deg):
+        a = np.radians(deg)[:, None, None]
+        K = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+        return np.eye(3) + np.sin(a) * K + (1 - np.cos(a)) * (K @ K)
+
+    prs, fls, dvs = FREE_GRID
+    A, B, C = rots(axes[0], prs), rots(axes[1], -fls), rots(axes[2], dvs)
+    G = np.einsum("aij,bjk,ckl->abcil", A, B, C).reshape(-1, 3, 3)         # D_hand0^-1 D_hand on the grid
+    prior = (PRIOR_PX2 * ((fls[None, :, None] / SIG_FLEX) ** 2 + (dvs[None, None, :] / SIG_DEV) ** 2)
+             * np.ones((len(prs), 1, 1))).reshape(-1)
+    frames = []
+    for k in [k for a, b in FREE_FIT for k in range(a, b + 1)]:
+        lh = kp[k]["body2d"].get("left_hand_joint")
+        best = None
+        for h in kp[k]["hands"]:
+            P = h["points"]
+            w = P.get("VNHLKWRI")
+            if not (w and lh and w[2] > 0.2) or math.hypot(w[0] - lh[0], w[1] - lh[1]) > 50:
+                continue
+            good = [q for q in keys[1:] if q in P and P[q][2] > 0.2]
+            if len(good) >= 15 and (best is None or len(good) > best[0]):
+                best = (len(good), P)
+        if best is None:
+            continue
+        P = best[1]
+        Wt = np.array([P[q][2] if q in P and P[q][2] > 0.2 else 0.0 for q in keys[1:]]) * wscale
+        Wt = Wt / Wt.sum()
+        V = np.array([[P[q][0], P[q][1]] if q in P else [0.0, 0.0] for q in keys[1:]])
+        V = V - (Wt[:, None] * V).sum(0)       # the hand's shape about its centre: where the rig and
+        #                                        Vision put the wrist joint does not count
+        u = IN[k]
+        pose = Pose(rest)
+        solve_trunk(pose, u["pel"], u["Dp"], u["Dt"], u["Dh"])
+        g = u["gir"]
+        girdle(pose, "L", u["Dt"], math.degrees(g[0]), math.degrees(g[1]))
+        solve_arm(pose, "L", u["wrist_L"], (0.0, 0.0, 0.0), u["pole_arm_L"])
+        R0 = np.array(pose.D["wrist.L"].to_matrix())
+        W = np.array(list(pose.head("wrist.L")))
+        Rc, Cc, f = VCAM[k]
+        frames.append(dict(k=k, V=V, Wt=Wt, R0=R0, W=W, Rc=np.array(Rc), Cc=np.array(list(Cc)), f=f, O=hand_offsets(k)))
+    for pb in rig.pose.bones:
+        pb.rotation_quaternion, pb.location = saved[pb.name]
+    bpy.context.view_layer.update()
+
+    def costs(fd, scale):
+        GO = np.einsum("gij,pj->gpi", G, fd["O"])                          # (grid, 20, 3)
+        X = fd["W"] + scale * np.einsum("ij,gpj->gpi", fd["R0"], GO)        # world
+        q = np.einsum("ij,gpj->gpi", fd["Rc"], X - fd["Cc"])
+        px = fd["f"] * q[..., :2] / q[..., 2:3]
+        px = px - (fd["Wt"][None, :, None] * px).sum(1, keepdims=True)
+        return (((px - fd["V"]) ** 2).sum(-1) * fd["Wt"]).sum(-1)          # weighted mean px^2
+
+    # the hand's size against the rig's, once for all frames, on every third frame
+    sc_best = None
+    for scale in np.arange(0.60, 1.201, 0.025):
+        tot = sum(float((costs(fd, scale) + prior).min()) for fd in frames[::3])
+        if sc_best is None or tot < sc_best[0]:
+            sc_best = (tot, scale)
+    scale = sc_best[1]
+    T = np.array([costs(fd, scale) + prior for fd in frames])               # (frames, grid)
+    shape = (len(prs), len(fls), len(dvs))
+    ang = np.stack(np.meshgrid(prs, fls, dvs, indexing="ij"), -1).reshape(-1, 3)
+    x = ang[T.argmin(1)]
+    raw = x.copy()
+    ks = np.array([fd["k"] for fd in frames])
+    for _ in range(30):
+        moved = 0
+        for i in range(len(frames)):
+            nb = [j for j in (i - 1, i + 1) if 0 <= j < len(frames) and abs(ks[j] - ks[i]) <= 3]
+            if not nb:
+                continue
+            mean = x[nb].mean(0)
+            j = int((T[i] + SMOOTH_PX2 * ((ang - mean) ** 2).sum(-1)).argmin())
+            moved += int(np.any(ang[j] != x[i]))
+            x[i] = ang[j]
+        if not moved:
+            break
+    # off the grid: a light smoothing over time (Gaussian, 1.5 frames)
+    xs = x.copy()
+    for i in range(len(frames)):
+        wsum, acc = 0.0, np.zeros(3)
+        for j in range(len(frames)):
+            d = ks[j] - ks[i]
+            if abs(d) <= 4:
+                w = math.exp(-0.5 * (d / 1.5) ** 2)
+                wsum += w
+                acc += w * x[j]
+        xs[i] = acc / wsum
+    rms = [math.sqrt(float(T[i].reshape(-1)[int(np.abs(ang - xs[i]).sum(-1).argmin())] - prior[int(np.abs(ang - xs[i]).sum(-1).argmin())]))
+           for i in range(len(frames))]
+    for i, k in enumerate(ks):
+        print("free hand frame %3d: raw %s smoothed %s, rms miss %.1f px" % (k, tuple(int(v) for v in raw[i]), tuple(round(float(v)) for v in xs[i]), rms[i]))
+    print("free hand: fitted to Vision's points in %d frames (%d-%d), hand %.2f of the rig's; "
+          "rms miss median %.1f px, worst %.1f px" % (len(frames), ks[0], ks[-1], scale, float(np.median(rms)), max(rms)))
+    out = [None] * NV
+    for i, k in enumerate(ks):
+        out[int(k)] = [round(float(v), 2) for v in xs[i]]
+    first, last = int(ks[0]), int(ks[-1])
+    for k in range(NV):     # held before the first and after the last fitted frame, filled between
+        if out[k] is None:
+            lo = max([j for j in range(k) if out[j] is not None], default=None)
+            hi = min([j for j in range(k + 1, NV) if out[j] is not None], default=None)
+            if lo is None:
+                out[k] = list(out[hi])
+            elif hi is None:
+                out[k] = list(out[lo])
+            else:
+                a = (k - lo) / (hi - lo)
+                out[k] = [round(p + a * (q - p), 2) for p, q in zip(out[lo], out[hi])]
+    json.dump(dict(note="the free hand against its forearm per video frame: pronation, flexion, deviation (deg), "
+                        "fitted to Vision's hand points by mocap_serve.py fit_free_hand",
+                   first=first, last=last, scale=round(float(scale), 3), rms_px=[round(v, 1) for v in rms],
+                   raw=[[float(v) for v in r] for r in raw], frames=out), open(FREE_JSON, "w"), indent=0)
+    return out
+
+
+if MODE == "fit_free_hand" or not os.path.exists(FREE_JSON):
+    _free_hand_fit()
+_FJ = json.load(open(FREE_JSON))
+FREE_TURN = _FJ["frames"]
+
+
+def free_hand(kf):
+    """The free hand against its forearm after the toss: (pronation, flexion, deviation), degrees."""
+    k = min(max(kf, 0.0), NV - 1.0)
+    i = min(int(math.floor(k)), NV - 2)
+    return tuple(a + (k - i) * (b - a) for a, b in zip(FREE_TURN[i], FREE_TURN[i + 1]))
 
 
 def solve_video(kf):
@@ -414,7 +644,7 @@ def solve_video(kf):
     girdle(pose, "R", u["Dt"], math.degrees(g[2]), math.degrees(g[3]))
     ra = solve_arm(pose, "R", u["wrist_R"], u["hand"], u["pole_arm_R"])
     pole_L = u["pole_arm_L"]
-    la = solve_arm(pose, "L", u["wrist_L"], RELAXED_L, pole_L)
+    la = solve_arm(pose, "L", u["wrist_L"], free_hand(kf), pole_L)
     f = smooth01((kf - K_REL) / FREE_BLEND)
     if f < 1.0:
         q_free, (q_hold, _) = pose.D["wrist.L"].copy(), hold_rot(kf)
@@ -450,8 +680,9 @@ def racket_frame():
 # --- the racket for Fan: his serving grip and his rubbers --------------------------------------
 def grip_basis(roll, yaw):
     """The racket in the hand (its matrix_basis): the rally grip rolled about the handle by roll and
-    turned in the racket's plane by yaw, degrees, both about the butt."""
-    return GRIP_BASIS0 @ Matrix.Rotation(math.radians(roll), 4, "Y") @ Matrix.Rotation(math.radians(yaw), 4, "Z")
+    turned in the racket's plane by yaw, degrees, both about the pinch."""
+    return (GRIP_BASIS0 @ Matrix.Translation(PINCH) @ Matrix.Rotation(math.radians(roll), 4, "Y")
+            @ Matrix.Rotation(math.radians(yaw), 4, "Z") @ Matrix.Translation(-PINCH))
 
 
 def set_grip(roll, yaw, keyframe=None):
@@ -474,14 +705,14 @@ def fan_racket():
     bpy.context.view_layer.update()
     global GRIP_BASIS0
     GRIP_BASIS0 = racket.matrix_basis.copy()
-    set_grip(ROLL, YAWS[0])
+    set_grip(*GRIPS[0])
     # Fan plays black on the forehand (DHS Hurricane), red on the backhand
     fh, bh = bpy.data.objects["Racket FH Rubber"], bpy.data.objects["Racket BH Rubber"]
     m_fh, m_bh = fh.material_slots[0].material, bh.material_slots[0].material
     fh.material_slots[0].material, bh.material_slots[0].material = m_bh, m_fh
-    print("racket: serving grip rolled %.0f deg about the handle, turned %.0f deg in its plane and pivoting to %.0f deg "
-          "through the swing; forehand %s, backhand %s"
-          % (ROLL, YAWS[0], YAWS[-1], fh.material_slots[0].material.name, bh.material_slots[0].material.name))
+    print("racket: the pinch grip rolled %.0f deg about the handle and turned %.0f deg in its plane, pivoting to %.0f deg "
+          "in the pinch through the swing, back in the rally grip by video frame %.0f; forehand %s, backhand %s"
+          % (GRIPS[0][0], GRIPS[0][1], GRIPS[int(R_FROM) - 1][1], R_TO, fh.material_slots[0].material.name, bh.material_slots[0].material.name))
 
 
 fan_racket()
@@ -503,7 +734,7 @@ def bake_video(name, kfs):
     q, t_prev = Quaternion(), None
     for f, kf in enumerate(kfs, 1):
         pose, b, _ = solve_video(kf)
-        apply_pose(pose, keyframe=f, extra=fingers_L(kf))
+        apply_pose(pose, keyframe=f, extra=hand_fingers(kf))
         t = t_of(kf)
         if t_prev is not None and t > 0:
             w = spin(t)
@@ -513,12 +744,8 @@ def bake_video(name, kfs):
         ball.rotation_quaternion = q
         ball.keyframe_insert("location", frame=f)
         ball.keyframe_insert("rotation_quaternion", frame=f)
-        set_grip(ROLL, yaw_of(kf), keyframe=f)
+        set_grip(*grip_of(kf), keyframe=f)
         t_prev = t
-    for n, qq in GRIP_FINGERS.items():
-        pb = rig.pose.bones[n]
-        pb.rotation_quaternion = qq
-        pb.keyframe_insert("rotation_quaternion", frame=1, group=n)
     print("baked %s: %d frames" % (name, len(kfs)))
     return len(kfs)
 
@@ -534,7 +761,6 @@ HANDOVER = (0.52, 0.88)            # serve time: from the video's stance to the 
 STEPS = {"L": (0.0, 0.6), "R": (0.4, 1.0)}   # each foot's step, as parts of the handover: first the left,
 #                                                 standing wide and almost straight when the video ends
 LEG_BENT = 0.985                  # in the handover a leg reaches no further than this much of its length
-REGRIP = (0.30, 0.60)
 T_VEND = t_of(NV - 1)
 TOP_T0 = -0.40                    # the topspin's own start (its time: from the opponent's hit)
 
@@ -698,22 +924,25 @@ def spin_full(t):
 
 
 def solve_full(t):
-    """The rig and the ball at serve time t, and the grip (roll, yaw): the serving grip, pivoted as
-    in the video, turns back to the rally grip over REGRIP."""
-    s = smooth01((t - REGRIP[0]) / (REGRIP[1] - REGRIP[0]))
-    grip = (ROLL * (1.0 - s), yaw_of(k_of(min(t, T_VEND))) * (1.0 - s))
+    """The rig and the ball at serve time t, the grip (roll, yaw) and the fingers: the pinch grip,
+    pivoted and turned back to the rally grip as in the video (racket3d.py), and the free hand's
+    fingers taken to the topspin's relaxed ones over the handover."""
+    kv = k_of(min(t, T_VEND))
+    grip = grip_of(kv)
     w = smooth01((t - HANDOVER[0]) / (HANDOVER[1] - HANDOVER[0]))
     if w <= 0.0:
         pose, b, _ = solve_video(k_of(t))
-        return pose, ball_full(t, b), grip, fingers_L(k_of(t))
+        return pose, ball_full(t, b), grip, hand_fingers(k_of(t))
+    fg = hand_fingers(kv)
+    fg.update({n: fg[n].slerp(q, w) for n, q in RELAXED_FINGERS_L.items()})
     pt, _, _ = solve_at(rest, max(TOP_T0, t - T_OPP))
     if w >= 1.0:
-        return pt, ball_full(t, None), grip, RELAXED_FINGERS_L
-    pv, b, _ = solve_video(k_of(min(t, T_VEND)))
+        return pt, ball_full(t, None), grip, fg
+    pv, b, _ = solve_video(kv)
     pose = pose_from(handover(video_targets(t, pv), targets_of(pt), w))
     ball = ball_full(t, flight(t))
     aim_eyes(pose, ball)
-    return pose, ball, grip, fingers_L(k_of(min(t, T_VEND)))
+    return pose, ball, grip, fg
 
 
 def ball_events(t0, t1):
@@ -767,10 +996,6 @@ def bake_full(name, t0, t1, rate):
         ball.keyframe_insert("location", frame=f)
         ball.keyframe_insert("rotation_quaternion", frame=f)
         set_grip(*grip, keyframe=f)
-    for nm, qq in GRIP_FINGERS.items():
-        pb = rig.pose.bones[nm]
-        pb.rotation_quaternion = qq
-        pb.keyframe_insert("rotation_quaternion", frame=1, group=nm)
     print("baked %s: %d frames from %.3f s" % (name, n, t0))
     return n
 
@@ -900,8 +1125,8 @@ def report(frames):
     rk = {fr["i"]: fr for fr in RK["frames"]}
     for k in frames:
         pose, ball, rep = solve_video(k)
-        apply_pose(pose, extra=fingers_L(k))
-        set_grip(ROLL, yaw_of(k))
+        apply_pose(pose, extra=hand_fingers(k))
+        set_grip(*grip_of(k))
         M = racket_frame()
         u = rep["u"]
         tip = M @ TIP_LOCAL
@@ -914,8 +1139,8 @@ def report(frames):
                  1000 * (tip - Vector(rk[k]["tip"])).length))
     # the ball on the racket at contact
     pose, ball, rep = solve_video(KC)
-    apply_pose(pose, extra=fingers_L(KC))
-    set_grip(ROLL, yaw_of(KC))
+    apply_pose(pose, extra=hand_fingers(KC))
+    set_grip(*grip_of(KC))
     M = racket_frame()
     loc = M.inverted() @ ball
     print("contact (video frame %.2f): the ball's centre in the racket's frame (%.1f, %.1f, %.1f) mm; "
@@ -999,6 +1224,82 @@ if MODE == "check_handover":
     for t, sp, turn in rows[::12]:
         print("t %.3f: root %.2f wrist.R %.2f foot.L %.2f foot.R %.2f m/s, hand turns %.0f deg/s"
               % (t, sp["root"], sp["wrist.R"], sp["foot.L"], sp["foot.R"], turn))
+
+def racket_points():
+    """Points on the racket in its own frame (origin at the butt, +y up the handle, +z the forehand
+    normal): the head's outline on both rubbers' faces and the handle's four edges."""
+    out = []
+    for j in range(32):
+        a = 2 * math.pi * j / 32
+        c, s = math.cos(a), math.sin(a)
+        x = 0.0755 * math.copysign(abs(c) ** (2 / 2.35), c)
+        y = 0.178 + 0.079 * math.copysign(abs(s) ** (2 / 2.35), s)
+        for z in (-0.0075, 0.0075):
+            out.append(Vector((x, y, z)))
+    for i in range(11):
+        y = 0.1 * i / 10
+        for x, z in ((-0.0125, -0.0115), (0.0125, -0.0115), (-0.0125, 0.0115), (0.0125, 0.0115)):
+            out.append(Vector((x, y, z)))
+    return out
+
+
+def table_depth(M, pts):
+    """How deep the racket (matrix_world M) is in the table: its deepest point under the top within the
+    top's outline (m, 0 if none), and the point's height over the floor."""
+    tz = globals().get("TABLE_Z", 0.76)
+    worst, z = 0.0, None
+    for p in pts:
+        q = M @ p
+        if abs(q.x) < 0.7625 and abs(q.y) < 1.37 and q.z < tz:
+            d = min(tz - q.z, 0.7625 - abs(q.x), 1.37 - abs(q.y))
+            if d > worst:
+                worst, z = d, q.z
+    return worst, z
+
+
+if MODE == "check_table":
+    # every 1/240 s of the whole sequence: is any of the racket under the table's top?
+    setup_third_ball()
+    PTS = racket_points()
+    t0c, t1c = (float(x) for x in args[1].split(",")) if len(args) > 1 else (t_of(0), 2.17)
+    hits = []
+    for i in range(int(math.ceil(t0c * 240)), int(math.floor(t1c * 240)) + 1):
+        t = i / 240
+        pose, b, grip, fingers = solve_full(t)
+        apply_pose(pose, extra=fingers)
+        set_grip(*grip)
+        d, z = table_depth(racket_frame(), PTS)
+        if d > 0:
+            hits.append((t, d, z))
+    if not hits:
+        print("check_table: the racket stays out of the table from %.3f to %.3f s" % (t0c, t1c))
+    runs = []
+    for t, d, z in hits:
+        if runs and t - runs[-1][1] < 1.5 / 240:
+            runs[-1][1] = t
+            if d > runs[-1][2]:
+                runs[-1][2:] = [d, t]
+        else:
+            runs.append([t, t, d, t])
+    for a, b_, d, tw in runs:
+        print("check_table: the racket is in the table from %.3f to %.3f s (video frames %.0f-%.0f), %.1f cm deep at %.3f s"
+              % (a, b_, k_of(a), k_of(b_), 100 * d, tw))
+
+if MODE == "arm_l":
+    # the free arm frame by frame: how it bends and turns (for checking the swing back behind him)
+    prev = None
+    for k in range(int(args[1]) if len(args) > 1 else 100, int(args[2]) if len(args) > 2 else 200, 2):
+        pose, _, rep = solve_video(k)
+        la = rep["la"]
+        q = pose.D["upperarm01.L"]
+        turn = 0.0 if prev is None else math.degrees(prev.rotation_difference(q).angle)
+        prev = q.copy()
+        W = pose.head("wrist.L")
+        palm = (pose.D["wrist.L"] @ L_PALM0).dot((VCAM[min(k, NV - 1)][1] - W).normalized())
+        print("frame %3d: elbow %5.1f, forearm turn %6.1f, upper arm twist %6.1f, wrist bend %5.1f, upper arm turned %5.1f deg since 2 frames; "
+              "palm to the camera %+.2f, hand angles %s"
+              % (k, la["elbow_flex"], la["pron"], la["upper_twist"], la["wrist_swing"], turn, palm, tuple(round(v) for v in free_hand(k))))
+
 
 if MODE == "check_legs":
     # the rig's legs, frame by frame: how close the thighs and the shins come (capsules as fit_report.py

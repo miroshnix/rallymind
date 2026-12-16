@@ -9,6 +9,12 @@ solved together, so that
   * the legs never go into each other, and the forearms stay out of the trunk;
   * a knee or ankle hidden behind the other leg, which Vision then puts onto the other leg's, counts
     for little in the image and stays behind that leg;
+  * the free arm stays almost straight after the toss while it swings back behind the trunk, and
+    bends only once it has come round (ARM_L_STRAIGHT): the video shows it straight as it turns away
+    from the camera (both its halves shorten alike), and while the trunk hides it Vision puts its
+    elbow and wrist onto the racket arm, so those frames' points are left out (ARM_L_HIDDEN) and the
+    arm is kept where the camera cannot see it: farther than the trunk and inside its outline; bent,
+    it then hangs beside the hip, not with the hand on the back (ARM_L_SIDE);
 while Vision's 2D joints still hold the motion to the video, and everything fit3d.py and
 fit_recovery.py know (bone lengths, the floor, planted feet, the table, the ball on the palm, the
 racket at the ball) still holds.
@@ -54,6 +60,22 @@ BEHIND = 0.09                         # a hidden knee or ankle is at least this 
 SIG_ANCHOR = 0.08                     # m: the cleanup may move a point this far from the fit it starts from
 TRUNK_R, ARM_R = 0.10, 0.04           # the trunk as a capsule from the hips to the shoulders, the forearm's radius
 HIDDEN_PX, HIDDEN_CONF, HIDDEN_GAP = 45.0, 0.65, 0.12
+# the free arm after the toss: the most its elbow bends, degrees, from frame to frame (linear
+# between), and the frames where the trunk hides it and Vision's left elbow and wrist are the racket
+# arm's; over ARM_L_FREE the start fit's left arm (bent where it was straight) holds it only loosely
+ARM_L_STRAIGHT = ((96, 12.0), (160, 12.0), (176, 30.0), (192, 60.0), (200, 150.0))
+ARM_L_HIDDEN = range(138, 160)
+ARM_L_FREE = range(116, 186)
+SIG_ARM_L, SIG_ANCHOR_FREE = 2.0, 0.30
+# which way it turns: away from the camera (the image cannot tell a straight arm turned toward the
+# camera from one turned away), and while hidden, behind the trunk as the camera sees it
+ARM_L_AWAY, AWAY_MIN = range(122, 160), 0.10
+SIG_AWAY, TORSO_HALF, SIG_TORSO_PX = 0.01, 0.17, 10.0
+# once it has come round and bends, it hangs beside his hip as the video shows it from behind him,
+# not with the hand on his back: the camera there cannot tell the two apart (they differ along its
+# ray), and the hand on the back takes the shoulder turned far in; the wrist is kept at most BACK_MAX
+# behind the hips' centre, along the way the pelvis faces
+ARM_L_SIDE, BACK_MAX, SIG_BACK = range(178, 10000), 0.05, 0.01
 ANCHORED = ("root", "elbow_L", "wrist_L", "elbow_R", "wrist_R", "knee_L", "ankle_L", "knee_R", "ankle_R")
 POINTS_SMOOTHED = list(SMOOTH)
 
@@ -64,6 +86,17 @@ def load(work):
     if "clean" not in json.load(open(cur)):
         shutil.copyfile(cur, rec)
     return json.load(open(rec))
+
+
+def arm_l_most(k):
+    """The most the free arm's elbow may bend in frame k, degrees (None: no bound)."""
+    pts = ARM_L_STRAIGHT
+    if k < pts[0][0] or k > pts[-1][0]:
+        return None
+    for (a, va), (b, vb) in zip(pts, pts[1:]):
+        if a <= k <= b:
+            return va + (vb - va) * (k - a) / (b - a)
+    return None
 
 
 def hidden_joints(b2):
@@ -102,6 +135,8 @@ class Problem:
             obs = []
             for key, (pt, wt) in F.OBS2D.items():
                 p = b2[i].get(key)
+                if i in ARM_L_HIDDEN and pt in ("elbow_L", "wrist_L"):
+                    continue
                 if p and p[2] > 0.15:
                     w = wt * p[2] * (0.03 if any(h == pt for h, _ in hid.get(i, ())) else 1.0)
                     obs.append((pt, np.array(p[:2], float), w))
@@ -109,9 +144,15 @@ class Problem:
             depth, dw = F.vision_depths(masked.get(i, {}), track.F[i] / dist)
             for h, _ in hid.get(i, ()):
                 depth.pop(h, None)
+            if i in ARM_L_FREE:
+                depth.pop("elbow_L", None)
+                depth.pop("wrist_L", None)
             fr = F.Frame(i, track, obs, depth, dw)
             fr.behind = hid.get(i, [])
             fr.anchor = {p: np.array(self.fit["frames"][i]["points"][p]) for p in ANCHORED}
+            fr.anchor_sig = {p: SIG_ANCHOR_FREE if i in ARM_L_FREE and p in ("elbow_L", "wrist_L") else SIG_ANCHOR
+                             for p in ANCHORED}
+            fr.arm_l_most = arm_l_most(i)
             self.frames.append(fr)
         for s in "LR":
             for a, b, A in self.fit["planted"][s]:
@@ -144,6 +185,8 @@ class Problem:
                 lo, hi = joints.LIMITS[base]
                 w = a[base + "_w_" + name[-1]] if base in ("hip_rot", "shoulder_rot") else 1.0
                 lim.append(w * max(0.0, lo - v, v - hi) / SIG_LIMIT)
+        if fr.arm_l_most is not None:
+            lim.append(max(0.0, a["elbow_flex_L"] - fr.arm_l_most) / SIG_ARM_L)
         for s in "LR":
             lim.append(max(0.0, ELBOW_MIN - a["elbow_flex_" + s]) / SIG_STRAIGHT)
             lim.append(max(0.0, KNEE_MIN - a["knee_flex_" + s]) / SIG_STRAIGHT)
@@ -165,8 +208,25 @@ class Problem:
         r.append(np.array(touch))
         # a hidden joint behind the one in front of it
         beh = [max(0.0, (P[front] - fr.C) @ fr.w + BEHIND - (P[h] - fr.C) @ fr.w) / SIG_BEHIND for h, front in fr.behind]
+        # the free arm turned away from the camera, and hidden behind the trunk while the trunk hides it
+        if k in ARM_L_AWAY:
+            beh.append(max(0.0, AWAY_MIN - (P["wrist_L"] - P["shoulder_L"]) @ fr.w) / SIG_AWAY)
+        if k in ARM_L_HIDDEN:
+            dt = (P["spine03"] - fr.C) @ fr.w
+            a2, b2 = fr.project(P["mid_hips"]), fr.project(P["neck01"])
+            r_px = TORSO_HALF * fr.f / dt
+            for pt, extra in (("elbow_L", 0.0), ("wrist_L", 0.03)):
+                beh.append(max(0.0, dt + extra - (P[pt] - fr.C) @ fr.w) / SIG_AWAY)
+                q = fr.project(P[pt])
+                t = min(1.0, max(0.0, (q - a2) @ (b2 - a2) / ((b2 - a2) @ (b2 - a2))))
+                beh.append(max(0.0, np.linalg.norm(q - a2 - t * (b2 - a2)) - r_px) / SIG_TORSO_PX)
+        if k in ARM_L_SIDE:
+            fwd = u["Rp"] @ np.array([0.0, 1.0, 0.0])
+            fwd[2] = 0.0
+            fwd /= np.linalg.norm(fwd)
+            beh.append(max(0.0, -(P["wrist_L"] - P["mid_hips"]) @ fwd - BACK_MAX) / SIG_BACK)
         r.append(np.array(beh))
-        r.append(np.concatenate([(P[p] - fr.anchor[p]) / SIG_ANCHOR for p in ANCHORED]))
+        r.append(np.concatenate([(P[p] - fr.anchor[p]) / fr.anchor_sig[p] for p in ANCHORED]))
         return np.concatenate(r), P
 
     def frame_jacobian(self, k, th, irls=None):
@@ -331,7 +391,8 @@ def main():
                        "err2d": {pt: float(np.linalg.norm(fr.project(P[pt]) - uv)) for pt, uv, _ in fr.obs}})
     out["frames"] = frames
     out["clean"] = {"hidden": [(k, h, f) for k, h, f in pb.hidden],
-                    "why": "every frame solved together: smooth, inside the joints' ranges, legs clear of each other"}
+                    "why": "every frame solved together: smooth, inside the joints' ranges, legs clear of each other, "
+                           "the free arm straight while it swings back behind the trunk"}
     path = os.path.join(work, "fit3d.json")
     json.dump(out, open(path, "w"))
     print("wrote", path)
