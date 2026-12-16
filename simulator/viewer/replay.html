@@ -1,0 +1,1173 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ttsim — 3D-повтор</title>
+<style>
+  :root {
+    --panel: rgba(13, 16, 22, 0.8);
+    --line: rgba(255, 255, 255, 0.12);
+    --text: #e9edf2;
+    --muted: #a3acb9;
+    --a: #4f9dff;
+    --b: #ff6a5c;
+    --accent: #ffb22e;
+  }
+  html, body { margin: 0; height: 100%; background: #0b0e13; color: var(--text); overflow: hidden;
+    font: 14px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+  #view.drag { cursor: grabbing; }
+  .panel { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+  button { font: inherit; color: var(--text); background: rgba(255,255,255,0.07); border: 1px solid var(--line);
+    border-radius: 7px; padding: 5px 9px; cursor: pointer; white-space: nowrap; }
+  button:hover { background: rgba(255,255,255,0.14); }
+  button.on { background: rgba(255,178,46,0.22); border-color: rgba(255,178,46,0.6); color: #fff; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #score { top: 12px; left: 12px; padding: 10px 12px; width: 290px; box-sizing: border-box; }
+  #score .row, #score .head { display: grid; grid-template-columns: 12px 1fr 44px 34px 12px; gap: 8px; align-items: center; }
+  #score .row { padding: 2px 0; }
+  #score .head { color: var(--muted); font-size: 11px; }
+  #score .head span:nth-child(3), #score .head span:nth-child(4) { text-align: right; }
+  #score .dot { width: 10px; height: 10px; border-radius: 50%; }
+  #score .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #score .num { font-variant-numeric: tabular-nums; text-align: right; font-size: 16px; }
+  #score .games { color: var(--muted); }
+  #score .serve { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); visibility: hidden; justify-self: center; }
+  #score .row.win .name, #score .row.win .num:not(.games) { color: #fff; font-weight: 700; }
+  #score .meta { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  #tools { top: 12px; right: 12px; padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; max-width: min(640px, calc(100vw - 330px)); }
+  #tools .group { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+  #tools .label { color: var(--muted); font-size: 12px; margin-right: 2px; }
+  #caption { left: 12px; right: 12px; bottom: 96px; margin: 0 auto; max-width: 980px; padding: 9px 12px; min-height: 20px; }
+  #caption .sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  #caption.result { border-color: rgba(255,178,46,0.65); }
+  #bar { left: 12px; right: 12px; bottom: 12px; margin: 0 auto; max-width: 980px; padding: 8px 10px; display: flex; flex-direction: column; gap: 7px; }
+  #bar .controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  #bar .time { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
+  #timeline { position: relative; height: 26px; cursor: pointer; touch-action: none; }
+  #timeline:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  #timeline .track { position: absolute; left: 0; right: 0; top: 11px; height: 4px; background: rgba(255,255,255,0.14); border-radius: 2px; }
+  #timeline .fill { position: absolute; left: 0; top: 11px; height: 4px; background: var(--accent); border-radius: 2px; }
+  #timeline .knob { position: absolute; top: 6px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.5); }
+  #timeline .tick { position: absolute; top: 3px; width: 3px; height: 20px; margin-left: -1px; border-radius: 1px; }
+  #timeline .bounce { position: absolute; top: 17px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: rgba(255,255,255,0.55); }
+  #list { left: 12px; top: 136px; bottom: 160px; width: 290px; box-sizing: border-box; padding: 8px; display: none; flex-direction: column; z-index: 5; }
+  #list.open { display: flex; }
+  #list .top { display: flex; align-items: center; gap: 8px; padding: 2px 4px 8px; border-bottom: 1px solid var(--line); }
+  #list .top b { flex: 1; }
+  #list .items { overflow-y: auto; padding-top: 6px; }
+  #list .item { padding: 6px 8px; border-radius: 6px; cursor: pointer; display: flex; gap: 8px; font-size: 13px; }
+  #list .item:hover { background: rgba(255,255,255,0.08); }
+  #list .item.cur { background: rgba(255,178,46,0.18); }
+  #list .item .k { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 22px; text-align: right; }
+  #list .item .w { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; flex: none; }
+  #help { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 16px 18px; display: none; width: min(480px, calc(100vw - 40px)); box-sizing: border-box; z-index: 6; }
+  #help.open { display: block; }
+  #help h3 { margin: 0 0 8px; font-size: 15px; }
+  #help table { border-collapse: collapse; }
+  #help td { padding: 2px 10px 2px 0; vertical-align: top; }
+  #help td:first-child { color: var(--accent); white-space: nowrap; }
+  #help p { color: var(--muted); margin: 10px 0 0; }
+  #empty { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+  #empty .box { max-width: 520px; padding: 22px; border: 2px dashed rgba(255,255,255,0.25); border-radius: 12px; background: var(--panel); }
+  #empty.drop .box { border-color: var(--accent); }
+  code { background: rgba(255,255,255,0.08); padding: 1px 4px; border-radius: 4px; }
+  @media (max-width: 760px) {
+    #score { top: 8px; left: 8px; right: 8px; width: auto; }
+    #tools { top: auto; bottom: 150px; left: 8px; right: 8px; max-width: none; justify-content: center; }
+    #caption { display: none; }
+    #bar { left: 8px; right: 8px; bottom: 8px; }
+    #list { left: 8px; right: 8px; width: auto; top: 120px; bottom: 240px; }
+  }
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="Повтор очка в 3D"></canvas>
+
+<div id="score" class="panel" aria-live="polite">
+  <div class="head"><span></span><span id="title">Счёт</span><span>партии</span><span>очки</span><span></span></div>
+  <div class="row" id="rowA"><span class="dot" style="background:var(--a)"></span><span class="name" id="nameA"></span><span class="num games" id="gamesA"></span><span class="num" id="pointsA"></span><span class="serve" id="serveA" title="подаёт"></span></div>
+  <div class="row" id="rowB"><span class="dot" style="background:var(--b)"></span><span class="name" id="nameB"></span><span class="num games" id="gamesB"></span><span class="num" id="pointsB"></span><span class="serve" id="serveB" title="подаёт"></span></div>
+  <div class="meta" id="meta"></div>
+</div>
+
+<div id="tools" class="panel">
+  <div class="group" id="cams"><span class="label">Камера</span></div>
+  <div class="group" id="speeds"><span class="label">Скорость</span></div>
+  <div class="group">
+    <button id="trailBtn" class="on" title="След мяча (T)">След</button>
+    <button id="bigBtn" title="Мяч вдвое крупнее, чтобы лучше видеть (B)">Крупный мяч</button>
+    <button id="listBtn" title="Список очков (L)">Очки</button>
+    <button id="helpBtn" title="Как смотреть (?)">?</button>
+  </div>
+</div>
+
+<div id="caption" class="panel" aria-live="polite"><div id="capText"></div><div class="sub" id="capSub"></div></div>
+
+<div id="bar" class="panel">
+  <div class="controls">
+    <button id="prevPoint" title="Предыдущее очко (↑)">⏮</button>
+    <button id="prevStroke" title="Предыдущий удар (←)">◀</button>
+    <button id="play" title="Пауза / дальше (пробел)" style="min-width:46px">▶</button>
+    <button id="nextStroke" title="Следующий удар (→)">▶▶</button>
+    <button id="nextPoint" title="Следующее очко (↓)">⏭</button>
+    <button id="autoBtn" class="on" title="После очка сразу следующее (A)">Сам дальше</button>
+    <span class="time" id="time"></span>
+  </div>
+  <div id="timeline" role="slider" aria-label="Время в очке" aria-valuemin="0" tabindex="0">
+    <div class="track"></div><div class="fill" id="fill"></div><div id="marks"></div><div class="knob" id="knob"></div>
+  </div>
+</div>
+
+<div id="list" class="panel">
+  <div class="top"><b>Очки</b><button id="listClose" title="Закрыть (L)">✕</button></div>
+  <div class="items" id="items"></div>
+</div>
+
+<div id="help" class="panel" role="dialog" aria-label="Как смотреть">
+  <h3>Как смотреть</h3>
+  <table>
+    <tr><td>Пробел</td><td>пауза / дальше</td></tr>
+    <tr><td>← →</td><td>предыдущий / следующий удар</td></tr>
+    <tr><td>↑ ↓</td><td>предыдущее / следующее очко</td></tr>
+    <tr><td>1 – 5</td><td>камеры: ТВ, с той стороны, сбоку, сверху, за спиной</td></tr>
+    <tr><td>[ ]</td><td>медленнее / быстрее</td></tr>
+    <tr><td>T B L A</td><td>след мяча, крупный мяч, список очков, сам дальше</td></tr>
+    <tr><td>Мышь</td><td>тянуть — повернуть камеру, колесо — ближе / дальше, правой кнопкой или с Shift — сдвинуть</td></tr>
+    <tr><td>Палец</td><td>тянуть — повернуть, двумя — ближе / дальше</td></tr>
+  </table>
+  <p>Мяч летит по физике модели, игроки стоят и бегают там, где их держит модель, и встречают мяч в той точке, где модель встретила его. Сами фигурки и их замах нарисованы по виду удара: суставов модель не считает. Кольца на столе — отскоки, красное — касание края.</p>
+</div>
+
+<div id="empty"><div class="box">
+  <h2 style="margin-top:0">Нет данных повтора</h2>
+  <p>Эту страницу пишет <code>ttsim replay A B</code>, с повтором внутри. Можно перетащить сюда файл повтора <code>.json</code> (<code>ttsim replay A B -o повтор.json</code>) или выбрать его:</p>
+  <input type="file" id="file" accept=".json,application/json">
+</div></div>
+
+<script>
+const REPLAY = /*REPLAY*/null;
+</script>
+<script>
+"use strict";
+(function () {
+  // ---------------------------------------------------------------- small math
+  const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const len = (a) => Math.hypot(a[0], a[1], a[2]);
+  const norm = (a) => { const l = len(a); return l > 1e-9 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 1]; };
+  const lerp = (a, b, u) => a + (b - a) * u;
+  const lerp3 = (a, b, u) => [lerp(a[0], b[0], u), lerp(a[1], b[1], u), lerp(a[2], b[2], u)];
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const smooth = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
+  const UP = [0, 0, 1];
+  const fmt = (x, d = 1) => (Math.abs(x) < 0.5 * Math.pow(10, -d) ? 0 : x).toFixed(d).replace(".", ",");
+  const $ = (id) => document.getElementById(id);
+
+  // column-major 4×4 matrices, as WebGL takes them
+  const M = {
+    mul(a, b) {
+      const o = new Float32Array(16);
+      for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+        let s = 0;
+        for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+        o[c * 4 + r] = s;
+      }
+      return o;
+    },
+    persp(fovy, aspect, near, far) {
+      const t = 1 / Math.tan(fovy / 2), m = new Float32Array(16);
+      m[0] = t / aspect; m[5] = t; m[10] = (far + near) / (near - far); m[11] = -1; m[14] = 2 * far * near / (near - far);
+      return m;
+    },
+    look(eye, at, up) {
+      const z = norm(sub(eye, at)), x = norm(cross(up, z)), y = cross(z, x), m = new Float32Array(16);
+      m[0] = x[0]; m[4] = x[1]; m[8] = x[2]; m[12] = -dot(x, eye);
+      m[1] = y[0]; m[5] = y[1]; m[9] = y[2]; m[13] = -dot(y, eye);
+      m[2] = z[0]; m[6] = z[1]; m[10] = z[2]; m[14] = -dot(z, eye);
+      m[15] = 1;
+      return m;
+    },
+    // axes x, y, z (scaled; keep them right-handed) and the origin p
+    basis(x, y, z, p) {
+      const m = new Float32Array(16);
+      m[0] = x[0]; m[1] = x[1]; m[2] = x[2];
+      m[4] = y[0]; m[5] = y[1]; m[6] = y[2];
+      m[8] = z[0]; m[9] = z[1]; m[10] = z[2];
+      m[12] = p[0]; m[13] = p[1]; m[14] = p[2]; m[15] = 1;
+      return m;
+    },
+    box(center, size) {
+      return M.basis([size[0], 0, 0], [0, size[1], 0], [0, 0, size[2]], center);
+    },
+    // the inverse transpose of the 3×3 part, for normals (its scale does not matter)
+    normals(m) {
+      const X = [m[0], m[1], m[2]], Y = [m[4], m[5], m[6]], Z = [m[8], m[9], m[10]];
+      const s = Math.sign(dot(X, cross(Y, Z))) || 1;
+      const a = mul(cross(Y, Z), s), b = mul(cross(Z, X), s), c = mul(cross(X, Y), s);
+      return new Float32Array([a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]]);
+    },
+  };
+  // a frame whose z axis goes from p to q, r thick
+  function segment(p, q, r) {
+    const d = sub(q, p), l = len(d) || 1e-6, z = mul(d, 1 / l);
+    const helper = Math.abs(z[2]) < 0.9 ? UP : [1, 0, 0];
+    const x = norm(cross(helper, z)), y = cross(z, x);
+    return M.basis(mul(x, r), mul(y, r), mul(z, l), p);
+  }
+
+  // ---------------------------------------------------------------- the page
+  const canvas = $("view");
+  const gl = canvas.getContext("webgl", { antialias: true, alpha: false });
+  const empty = $("empty");
+  if (!gl) {
+    empty.style.display = "flex";
+    empty.querySelector(".box").innerHTML = "<h2>Браузер не дал WebGL</h2><p>Повтору нужен WebGL: включите аппаратное ускорение или откройте страницу в другом браузере.</p>";
+    return;
+  }
+
+  // ---------------------------------------------------------------- shaders
+  function program(vs, fs) {
+    const p = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p, s);
+    }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    const u = {}, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name; u[name] = gl.getUniformLocation(p, name); }
+    const attrs = {};
+    return { p, u, a: (name) => (name in attrs ? attrs[name] : (attrs[name] = gl.getAttribLocation(p, name))) };
+  }
+  const PREC = "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n";
+  const lit = program(`
+    attribute vec3 aPos; attribute vec3 aNrm;
+    uniform mat4 uModel; uniform mat4 uVP; uniform mat3 uNM;
+    varying vec3 vN; varying vec3 vW;
+    void main() { vec4 w = uModel * vec4(aPos, 1.0); vW = w.xyz; vN = uNM * aNrm; gl_Position = uVP * w; }`,
+    PREC + `
+    uniform vec4 uColor; uniform vec3 uLight; uniform vec3 uEye; uniform float uSpec;
+    varying vec3 vN; varying vec3 vW;
+    void main() {
+      vec3 n = normalize(vN);
+      if (!gl_FrontFacing) n = -n;
+      float hemi = 0.5 + 0.5 * n.z;
+      vec3 amb = mix(vec3(0.24, 0.2, 0.19), vec3(0.56, 0.6, 0.68), hemi);
+      float dif = max(dot(n, uLight), 0.0);
+      vec3 v = normalize(uEye - vW);
+      vec3 h = normalize(uLight + v);
+      float sp = pow(max(dot(n, h), 0.0), 40.0) * uSpec;
+      vec3 c = uColor.rgb * (amb * 0.8 + dif * 0.75) + vec3(sp);
+      float far = clamp((length(vW.xy) - 10.0) / 25.0, 0.0, 1.0);
+      gl_FragColor = vec4(mix(c, vec3(0.05, 0.06, 0.08), far * 0.85), uColor.a);
+    }`);
+  const blob = program(`
+    attribute vec3 aPos; attribute vec2 aUV;
+    uniform mat4 uModel; uniform mat4 uVP;
+    varying vec2 vUV;
+    void main() { vUV = aUV; gl_Position = uVP * uModel * vec4(aPos, 1.0); }`,
+    PREC + `
+    uniform vec4 uColor; uniform float uRing;
+    varying vec2 vUV;
+    void main() {
+      float r = length(vUV);
+      float a = uRing > 0.5 ? smoothstep(0.6, 0.78, r) * (1.0 - smoothstep(0.88, 1.0, r)) : 1.0 - smoothstep(0.2, 1.0, r);
+      gl_FragColor = vec4(uColor.rgb, uColor.a * a);
+    }`);
+  const flat = program(`
+    attribute vec3 aPos; attribute vec4 aCol;
+    uniform mat4 uVP;
+    varying vec4 vC;
+    void main() { vC = aCol; gl_Position = uVP * vec4(aPos, 1.0); }`,
+    PREC + `
+    varying vec4 vC;
+    void main() { gl_FragColor = vC; }`);
+
+  // ---------------------------------------------------------------- meshes (counter-clockwise from outside)
+  function mesh(pos, nrm, idx, uv) {
+    const m = { count: idx.length };
+    const buf = (data) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW); return b; };
+    m.pos = buf(pos);
+    m.nrm = buf(nrm);
+    if (uv) m.uv = buf(uv);
+    m.idx = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.idx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);
+    return m;
+  }
+  // a unit cube around the origin
+  function boxMesh() {
+    const pos = [], nrm = [], idx = [];
+    const faces = [
+      [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, -1, 0], [0, 0, 1]],
+      [[0, 1, 0], [-1, 0, 0], [0, 0, 1]], [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+      [[0, 0, 1], [1, 0, 0], [0, 1, 0]], [[0, 0, -1], [1, 0, 0], [0, -1, 0]],
+    ];
+    for (const [n, u, v] of faces) {
+      const base = pos.length / 3;
+      for (const [su, sv] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        pos.push(...add(mul(n, 0.5), add(mul(u, 0.5 * su), mul(v, 0.5 * sv))));
+        nrm.push(...n);
+      }
+      idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+    return mesh(pos, nrm, idx);
+  }
+  // a unit sphere
+  function sphereMesh(seg, rings) {
+    const pos = [], idx = [];
+    for (let i = 0; i <= rings; i++) {
+      const th = Math.PI * i / rings;
+      for (let j = 0; j <= seg; j++) {
+        const ph = 2 * Math.PI * j / seg;
+        pos.push(Math.sin(th) * Math.cos(ph), Math.sin(th) * Math.sin(ph), Math.cos(th));
+      }
+    }
+    for (let i = 0; i < rings; i++) for (let j = 0; j < seg; j++) {
+      const a = i * (seg + 1) + j, b = a + seg + 1;
+      idx.push(a, b, b + 1, a, b + 1, a + 1);
+    }
+    return mesh(pos, pos, idx);
+  }
+  // a cylinder of radius 1 from z = 0 to z = 1, closed
+  function cylinderMesh(seg) {
+    const pos = [], nrm = [], idx = [];
+    for (let j = 0; j <= seg; j++) {
+      const ph = 2 * Math.PI * j / seg, c = Math.cos(ph), s = Math.sin(ph);
+      pos.push(c, s, 0, c, s, 1); nrm.push(c, s, 0, c, s, 0);
+    }
+    for (let j = 0; j < seg; j++) { const a = 2 * j; idx.push(a, a + 2, a + 3, a, a + 3, a + 1); }
+    for (const [z, nz] of [[0, -1], [1, 1]]) {
+      const c0 = pos.length / 3;
+      pos.push(0, 0, z); nrm.push(0, 0, nz);
+      for (let j = 0; j <= seg; j++) {
+        const ph = 2 * Math.PI * j / seg;
+        pos.push(Math.cos(ph), Math.sin(ph), z); nrm.push(0, 0, nz);
+      }
+      for (let j = 0; j < seg; j++) {
+        if (nz > 0) idx.push(c0, c0 + 1 + j, c0 + 2 + j); else idx.push(c0, c0 + 2 + j, c0 + 1 + j);
+      }
+    }
+    return mesh(pos, nrm, idx);
+  }
+  // a disc of radius 1 in the xy plane, with uv for the soft marks
+  function discMesh(seg) {
+    const pos = [0, 0, 0], uv = [0, 0], idx = [], nrm = [0, 0, 1];
+    for (let j = 0; j <= seg; j++) {
+      const ph = 2 * Math.PI * j / seg;
+      pos.push(Math.cos(ph), Math.sin(ph), 0); uv.push(Math.cos(ph), Math.sin(ph)); nrm.push(0, 0, 1);
+    }
+    for (let j = 0; j < seg; j++) idx.push(0, j + 1, j + 2);
+    return mesh(pos, nrm, idx, uv);
+  }
+  // a quad from (-0.5, 0, 0) to (0.5, 0, 1) standing in the xz plane
+  function quadMesh() {
+    return mesh([-0.5, 0, 0, 0.5, 0, 0, 0.5, 0, 1, -0.5, 0, 1], [0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0], [0, 1, 2, 0, 2, 3]);
+  }
+  const BOX = boxMesh(), BALL = sphereMesh(20, 14), SPHERE = sphereMesh(14, 10), CYL = cylinderMesh(16), DISC = discMesh(32), QUAD = quadMesh();
+  const trailBuf = gl.createBuffer();
+
+  // ---------------------------------------------------------------- drawing
+  let VP = null, EYE = [0, -6, 3];
+  const LIGHT = norm([-0.35, -0.5, 1.0]);
+  function draw(m, model, color, spec = 0.08) {
+    gl.useProgram(lit.p);
+    gl.uniformMatrix4fv(lit.u.uModel, false, model);
+    gl.uniformMatrix4fv(lit.u.uVP, false, VP);
+    gl.uniformMatrix3fv(lit.u.uNM, false, M.normals(model));
+    gl.uniform4f(lit.u.uColor, color[0], color[1], color[2], color.length > 3 ? color[3] : 1);
+    gl.uniform3fv(lit.u.uLight, LIGHT);
+    gl.uniform3fv(lit.u.uEye, EYE);
+    gl.uniform1f(lit.u.uSpec, spec);
+    const aP = lit.a("aPos"), aN = lit.a("aNrm");
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.pos); gl.enableVertexAttribArray(aP); gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.nrm); gl.enableVertexAttribArray(aN); gl.vertexAttribPointer(aN, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, m.idx);
+    gl.drawElements(gl.TRIANGLES, m.count, gl.UNSIGNED_SHORT, 0);
+    gl.disableVertexAttribArray(aN);
+  }
+  function drawSoft(center, rx, ry, color, ring = false) {
+    gl.useProgram(blob.p);
+    gl.uniformMatrix4fv(blob.u.uModel, false, M.basis([rx, 0, 0], [0, ry, 0], [0, 0, 1], center));
+    gl.uniformMatrix4fv(blob.u.uVP, false, VP);
+    gl.uniform4f(blob.u.uColor, color[0], color[1], color[2], color[3]);
+    gl.uniform1f(blob.u.uRing, ring ? 1 : 0);
+    const aP = blob.a("aPos"), aU = blob.a("aUV");
+    gl.bindBuffer(gl.ARRAY_BUFFER, DISC.pos); gl.enableVertexAttribArray(aP); gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, DISC.uv); gl.enableVertexAttribArray(aU); gl.vertexAttribPointer(aU, 2, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, DISC.idx);
+    gl.drawElements(gl.TRIANGLES, DISC.count, gl.UNSIGNED_SHORT, 0);
+    gl.disableVertexAttribArray(aU);
+  }
+  const sphere = (p, r, color, spec) => draw(SPHERE, M.basis([r, 0, 0], [0, r, 0], [0, 0, r], p), color, spec);
+  const limb = (p, q, r, color) => { draw(CYL, segment(p, q, r), color); sphere(q, r, color); };
+
+  // ---------------------------------------------------------------- the hall and the table
+  let T = { half_w: 0.7625, half_l: 1.37, height: 0.76, net_height: 0.1525, net_half_w: 0.915, ball_r: 0.02 };
+  const COLORS = {
+    floorOut: [0.07, 0.08, 0.1], floor: [0.42, 0.15, 0.13], barrier: [0.07, 0.15, 0.32], barrierTop: [0.85, 0.87, 0.9],
+    table: [0.09, 0.27, 0.54], line: [0.96, 0.96, 0.96], frame: [0.12, 0.13, 0.15], net: [0.05, 0.06, 0.08, 0.6],
+    tape: [0.97, 0.97, 0.97], ball: [1.0, 0.56, 0.12],
+    skin: [0.86, 0.66, 0.52], hair: [0.16, 0.12, 0.1], shorts: [0.1, 0.11, 0.14], shoe: [0.92, 0.92, 0.93],
+    wood: [0.72, 0.54, 0.34], red: [0.82, 0.08, 0.08], black: [0.06, 0.06, 0.07],
+    shirt: [[0.2, 0.47, 0.9], [0.88, 0.28, 0.22]],
+  };
+  const AREA = { x: 3.5, y: 7.0, h: 0.75 }; // the playing area: 7 × 14 m, barriers 75 cm
+  function drawHall() {
+    draw(BOX, M.box([0, 0, -0.06], [70, 70, 0.1]), COLORS.floorOut, 0.0);
+    draw(BOX, M.box([0, 0, -0.005], [2 * AREA.x, 2 * AREA.y, 0.01]), COLORS.floor, 0.04);
+    const t = 0.03, h = AREA.h;
+    for (const s of [-1, 1]) {
+      draw(BOX, M.box([0, s * AREA.y, h / 2], [2 * AREA.x, t, h]), COLORS.barrier, 0.05);
+      draw(BOX, M.box([0, s * AREA.y, h + 0.01], [2 * AREA.x, t + 0.01, 0.02]), COLORS.barrierTop, 0.1);
+      draw(BOX, M.box([s * AREA.x, 0, h / 2], [t, 2 * AREA.y, h]), COLORS.barrier, 0.05);
+      draw(BOX, M.box([s * AREA.x, 0, h + 0.01], [t + 0.01, 2 * AREA.y, 0.02]), COLORS.barrierTop, 0.1);
+    }
+  }
+  function drawTable() {
+    const z = T.height, w = T.half_w, l = T.half_l;
+    draw(BOX, M.box([0, 0, z - 0.015], [2 * w, 2 * l, 0.03]), COLORS.table, 0.25);
+    const lz = z + 0.0006, lw = 0.02;
+    for (const s of [-1, 1]) {
+      draw(BOX, M.box([s * (w - lw / 2), 0, lz], [lw, 2 * l, 0.001]), COLORS.line, 0.2);
+      draw(BOX, M.box([0, s * (l - lw / 2), lz], [2 * w, lw, 0.001]), COLORS.line, 0.2);
+    }
+    draw(BOX, M.box([0, 0, lz], [0.003, 2 * l, 0.001]), COLORS.line, 0.2);
+    draw(BOX, M.box([0, 0, z - 0.06], [2 * w - 0.2, 2 * l - 0.3, 0.06]), COLORS.frame, 0.05);
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+      draw(BOX, M.box([sx * (w - 0.18), sy * (l - 0.28), (z - 0.09) / 2], [0.05, 0.05, z - 0.09]), COLORS.frame, 0.05);
+    }
+    for (const sy of [-1, 1]) draw(BOX, M.box([0, sy * (l - 0.28), 0.12], [2 * w - 0.36, 0.04, 0.04]), COLORS.frame, 0.05);
+    for (const s of [-1, 1]) {
+      draw(BOX, M.box([s * T.net_half_w, 0, z + T.net_height / 2], [0.02, 0.02, T.net_height]), COLORS.frame, 0.1);
+      draw(BOX, M.box([s * (T.net_half_w - 0.07), 0, z + 0.01], [0.14, 0.03, 0.02]), COLORS.frame, 0.1);
+    }
+    draw(BOX, M.box([0, 0, z + T.net_height - 0.0075], [2 * T.net_half_w, 0.004, 0.015]), COLORS.tape, 0.2);
+  }
+  function drawNet() {
+    draw(QUAD, M.basis([2 * T.net_half_w, 0, 0], [0, 1, 0], [0, 0, T.net_height - 0.015], [0, 0, T.height]), COLORS.net, 0.0);
+  }
+
+  // ---------------------------------------------------------------- the replay data
+  let D = null, P = null, pointIndex = 0;
+  function ballAt(t) {
+    const b = P.ball, n = b.length / 4;
+    if (n === 0) return null;
+    if (t <= b[0]) return [b[1], b[2], b[3]];
+    if (t >= b[(n - 1) * 4]) { const k = (n - 1) * 4; return [b[k + 1], b[k + 2], b[k + 3]]; }
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (b[mid * 4] <= t) lo = mid; else hi = mid; }
+    const t0 = b[lo * 4], t1 = b[hi * 4], u = t1 > t0 ? (t - t0) / (t1 - t0) : 0;
+    return [lerp(b[lo * 4 + 1], b[hi * 4 + 1], u), lerp(b[lo * 4 + 2], b[hi * 4 + 2], u), lerp(b[lo * 4 + 3], b[hi * 4 + 3], u)];
+  }
+  function hipsAt(i, t) {
+    const arr = P.bodies[i];
+    if (!arr || arr.length < 4) {
+      const s = P.strokes.find((x) => x.by === i && x.body);
+      return s ? [s.body[0], s.body[1]] : [0, i === 0 ? -T.half_l - 0.6 : T.half_l + 0.6];
+    }
+    const n = arr.length / 2, f = clamp((t - P.start) / P.body_step, 0, n - 1);
+    const k = Math.min(Math.floor(f), n - 2), u = f - k;
+    return [lerp(arr[2 * k], arr[2 * k + 2], u), lerp(arr[2 * k + 1], arr[2 * k + 3], u)];
+  }
+  const played = () => P.strokes.filter((s) => s.at);
+
+  // ---------------------------------------------------------------- the players
+  // each player's frame: f towards the other end, r to the playing hand's side, r0 to the right
+  function frameOf(i) {
+    const f = i === 0 ? [0, 1, 0] : [0, -1, 0], r0 = cross(f, UP);
+    return { f, r0, r: D.players[i].left ? mul(r0, -1) : r0 };
+  }
+  // where the racket goes around the contact (to the playing hand's side, forward, up):
+  // the end of the backswing and of the follow-through; and how closed the face is
+  const SWINGS = {
+    loop:  { fh: [[0.30, -0.30, -0.40], [-0.55, 0.15, 0.50]], bh: [[0.10, -0.28, -0.25], [0.30, 0.22, 0.35]], tilt: -0.6 },
+    drive: { fh: [[0.25, -0.25, -0.15], [-0.40, 0.20, 0.25]], bh: [[0.08, -0.20, -0.10], [0.22, 0.25, 0.15]], tilt: -0.25 },
+    smash: { fh: [[0.25, -0.35, 0.30], [-0.45, 0.30, -0.30]], bh: [[0.05, -0.25, 0.15], [0.25, 0.30, -0.10]], tilt: -0.5 },
+    flick: { fh: [[0.05, -0.10, -0.05], [-0.20, 0.20, 0.20]], bh: [[0.05, -0.10, -0.06], [0.18, 0.20, 0.15]], tilt: -0.1 },
+    block: { fh: [[0.00, -0.06, 0.00], [-0.05, 0.08, 0.02]], bh: [[0.00, -0.06, 0.00], [0.05, 0.08, 0.02]], tilt: -0.35 },
+    push:  { fh: [[0.03, -0.12, 0.08], [-0.03, 0.18, -0.04]], bh: [[-0.03, -0.12, 0.08], [0.03, 0.18, -0.04]], tilt: 0.6 },
+    chop:  { fh: [[0.10, -0.15, 0.40], [-0.05, 0.25, -0.35]], bh: [[0.15, -0.10, 0.45], [-0.05, 0.25, -0.35]], tilt: 0.9 },
+    lob:   { fh: [[0.20, -0.20, -0.40], [-0.10, 0.20, 0.60]], bh: [[0.10, -0.15, -0.35], [0.15, 0.20, 0.55]], tilt: 0.3 },
+    serve: { fh: [[0.20, -0.15, 0.15], [-0.25, 0.20, -0.05]], bh: [[-0.20, -0.15, 0.15], [0.25, 0.20, -0.05]], tilt: 0.4 },
+  };
+  const RETURN = 0.35, HIP = 0.9, SERVE_PREP = 0.6;
+  function readyPose(i, t) {
+    const h = hipsAt(i, t), { f, r } = frameOf(i);
+    return { pos: add([h[0], h[1], HIP], add(add(mul(r, 0.22), mul(f, 0.4)), [0, 0, 0.15])), n: norm(add(f, [0, 0, 0.1])), fh: true };
+  }
+  const prepOf = (s) => (s.kind === "serve" ? SERVE_PREP : Math.max(s.prep, 0.2));
+  function strokeKeys(s, i) {
+    const sw = SWINGS[s.kind] || SWINGS.drive, wing = s.wing === "bh" ? "bh" : "fh";
+    const { f, r } = frameOf(i), at = s.at;
+    const off = (v) => add(at, add(add(mul(r, v[0]), mul(f, v[1])), mul(UP, v[2])));
+    // the face looks where the ball goes, closed for topspin, open for backspin
+    const tilt = s.kind === "serve" ? (s.top < -10 ? 0.7 : 0.0) : sw.tilt;
+    const out = s.out ? norm([s.out[0], s.out[1], 0]) : f;
+    const prep = prepOf(s);
+    return { back: off(sw[wing][0]), follow: off(sw[wing][1]), at, nHit: norm(add(out, [0, 0, tilt])), fh: wing === "fh", prep, sw: Math.min(0.15, 0.4 * prep), free: Math.max(s.free, 0.08) };
+  }
+  // player i's racket at t: its centre, the normal of the hitting face, and the wing
+  function racketPose(i, t, depth = 0) {
+    let k = -1;
+    for (let j = 0; j < P.strokes.length; j++) {
+      const s = P.strokes[j];
+      if (s.by !== i || !s.at) continue;
+      if (s.t - prepOf(s) <= t) k = j; else break;
+    }
+    if (k < 0) return readyPose(i, t);
+    const s = P.strokes[k], key = strokeKeys(s, i), tau = t - s.t;
+    if (tau > key.free + RETURN) return readyPose(i, t);
+    if (tau < -key.sw) {
+      // the backswing, from wherever the racket was when it began
+      const t0 = s.t - key.prep;
+      const from = depth === 0 ? racketPose(i, t0 - 1e-4, 1) : readyPose(i, t0);
+      const u = smooth((t - t0) / Math.max(key.prep - key.sw, 1e-3));
+      return { pos: lerp3(from.pos, key.back, u), n: norm(lerp3(from.n, key.nHit, u)), fh: u > 0.5 ? key.fh : from.fh };
+    }
+    if (tau < 0) {
+      const u = (tau + key.sw) / key.sw;
+      return { pos: lerp3(key.back, key.at, u * u), n: key.nHit, fh: key.fh };
+    }
+    if (tau < key.free) {
+      const u = tau / key.free;
+      return { pos: lerp3(key.at, key.follow, 1 - (1 - u) * (1 - u)), n: key.nHit, fh: key.fh };
+    }
+    const ready = readyPose(i, t), u = smooth((tau - key.free) / RETURN);
+    return { pos: lerp3(key.follow, ready.pos, u), n: norm(lerp3(key.nHit, ready.n, u)), fh: u < 0.5 ? key.fh : true };
+  }
+  // two bones from a towards the target, the joint bending towards `pole`
+  function bend(a, target, l1, l2, pole) {
+    let d = sub(target, a), dist = len(d);
+    const reach = l1 + l2 - 1e-4;
+    if (dist > reach) { d = mul(d, reach / dist); dist = reach; }
+    dist = Math.max(dist, 1e-4);
+    const dir = mul(d, 1 / dist);
+    const x = (l1 * l1 - l2 * l2 + dist * dist) / (2 * dist);
+    const h = Math.sqrt(Math.max(l1 * l1 - x * x, 0));
+    let side = sub(pole, mul(dir, dot(pole, dir)));
+    side = len(side) < 1e-6 ? norm(cross(dir, UP)) : norm(side);
+    return { joint: add(a, add(mul(dir, x), mul(side, h))), end: add(a, d) };
+  }
+  // the feet step when the hips have gone too far from them
+  const STEP = 0.13;
+  let feet = [null, null], lastT = null;
+  function footGoals(i, t) {
+    const h = hipsAt(i, t), { f, r } = frameOf(i), base = [h[0], h[1], 0];
+    // the foot on the playing hand's side a little back
+    return [add(base, add(mul(r, 0.27), mul(f, -0.05))), add(base, add(mul(r, -0.27), mul(f, 0.08)))];
+  }
+  function updateFeet(t, reset) {
+    for (let i = 0; i < 2; i++) {
+      const goal = footGoals(i, t);
+      if (reset || !feet[i]) { feet[i] = goal.map((g) => ({ from: g, to: g, t0: -1e9 })); continue; }
+      const h = hipsAt(i, t), h2 = hipsAt(i, t + 0.1), v = [(h2[0] - h[0]) / 0.1, (h2[1] - h[1]) / 0.1, 0];
+      for (let k = 0; k < 2; k++) {
+        const ft = feet[i][k], other = feet[i][1 - k];
+        if (t - ft.t0 < STEP || t - other.t0 < STEP * 0.6) continue;
+        const dx = sub(goal[k], ft.to);
+        if (Math.hypot(dx[0], dx[1]) > 0.14) { ft.from = ft.to; ft.to = add(goal[k], mul(v, 0.1)); ft.t0 = t; }
+      }
+    }
+  }
+  function footAt(i, k, t) {
+    const ft = feet[i][k], u = clamp((t - ft.t0) / STEP, 0, 1);
+    const p = lerp3(ft.from, ft.to, smooth(u));
+    return [p[0], p[1], 0.04 + 0.07 * Math.sin(Math.PI * u)];
+  }
+  // where every part of player i is at t
+  function pose(i, t) {
+    const h = hipsAt(i, t), { f, r0, r } = frameOf(i), left = D.players[i].left;
+    const rk = racketPose(i, t);
+    // the hips go lower around a stroke, the more so for a low ball, and a ball over the head
+    // is met in a jump; the hips go lower to let the feet reach too
+    let hipZ = HIP, jump = 0;
+    for (const s of played()) {
+      const d = Math.abs(t - s.t);
+      if (s.by !== i || d > 0.6) continue;
+      const drop = clamp(1.0 - s.at[2], 0.06, 0.3);
+      hipZ = Math.min(hipZ, HIP - drop * (1 - smooth(d / 0.6)));
+      if (s.at[2] > 1.65 && d < 0.3) jump = Math.max(jump, Math.min(s.at[2] - 1.65, 0.35) * Math.cos(Math.PI / 2 * d / 0.3));
+    }
+    hipZ += jump;
+    const legs = [];
+    for (let k = 0; k < 2; k++) {
+      const joint = add([h[0], h[1], 0], mul(r, k === 0 ? 0.1 : -0.1));
+      let foot = add(footAt(i, k, t), [0, 0, jump]);
+      const dx = foot[0] - joint[0], dy = foot[1] - joint[1], d = Math.hypot(dx, dy), most = 0.6;
+      if (d > most) foot = [joint[0] + dx * most / d, joint[1] + dy * most / d, foot[2]];
+      const dd = Math.min(d, most);
+      hipZ = Math.min(hipZ, foot[2] + 0.04 + Math.sqrt(Math.max(0.9 * 0.9 - dd * dd, 0.09)));
+      legs.push({ joint, foot });
+    }
+    const hips = [h[0], h[1], hipZ];
+    // the racket: its handle points out of the hand (to the playing side for a forehand)
+    const nRed = rk.fh ? rk.n : mul(rk.n, -1);
+    const outward = rk.fh ? r : mul(r, -1);
+    let u = add(add(outward, [0, 0, 0.45]), mul(f, 0.2));
+    u = sub(u, mul(nRed, dot(u, nRed)));
+    u = len(u) < 0.1 ? norm(sub(UP, mul(nRed, dot(UP, nRed)))) : norm(u);
+    const w = cross(u, nRed);
+    const grip = add(rk.pos, mul(u, -0.13));
+    // the trunk turns after the racket and leans towards it when the arm alone does not reach
+    const rel = sub(rk.pos, hips);
+    const yaw = clamp(0.5 * (Math.atan2(dot(rel, r), dot(rel, f)) - 0.5), -0.9, 0.9) * (left ? -1 : 1);
+    const f2 = add(mul(f, Math.cos(yaw)), mul(r0, Math.sin(yaw))), r2 = cross(f2, UP);
+    const rr = left ? mul(r2, -1) : r2;
+    const TRUNK = 0.48, ARM = 0.59;
+    const upright = norm(add(mul(f2, 0.11), [0, 0, 0.47])), toGrip = norm(sub(grip, hips));
+    const chestAt = (a) => {
+      const d = norm(lerp3(upright, toGrip, a));
+      // never bent lower than about 20° over the horizontal
+      const z = Math.max(d[2], 0.34), flat = Math.hypot(d[0], d[1]) || 1, k = Math.sqrt(1 - z * z) / flat;
+      return add(hips, mul([d[0] * k, d[1] * k, z], TRUNK));
+    };
+    const reachFrom = (c) => len(sub(grip, add(c, mul(rr, 0.19))));
+    let chest = chestAt(0);
+    if (reachFrom(chest) > ARM - 0.02) {
+      // bent towards the handle, no more than the arm needs
+      let lo = 0, hi = 1;
+      if (reachFrom(chestAt(1)) > ARM - 0.02) lo = hi;
+      else for (let k = 0; k < 14; k++) { const mid = (lo + hi) / 2; if (reachFrom(chestAt(mid)) > ARM - 0.02) lo = mid; else hi = mid; }
+      chest = chestAt(hi);
+    }
+    const spine = norm(sub(chest, hips));
+    const neck = add(chest, mul(spine, 0.07));
+    const head = add(neck, add(mul(spine, 0.13), mul(f2, 0.03)));
+    const legBones = legs.map(({ joint, foot }) => {
+      const hip = [joint[0], joint[1], hipZ - 0.04];
+      return { hip, ...bend(hip, foot, 0.46, 0.46, add(f, [0, 0, 0.2])) };
+    });
+    // the playing arm holds the handle; the other balances, or tosses the ball on a serve
+    const shP = add(chest, mul(rr, 0.19)), shF = add(chest, mul(rr, -0.19));
+    // past what a bent trunk gives, the arm stretches a little (a shoulder reaches forward too)
+    const stretch = clamp(len(sub(grip, shP)) / (ARM - 0.005), 1, 1.25);
+    const armP = bend(shP, grip, 0.3 * stretch, 0.29 * stretch, add([0, 0, -1], add(mul(rr, 0.6), mul(f2, -0.3))));
+    let hand = add(hips, add(add(mul(f2, 0.32), mul(rr, -0.17)), [0, 0, 0.3]));
+    if (i === P.server && P.toss !== null && t < P.toss + 0.5) {
+      const palm = add(ballAt(Math.min(t, P.toss)), [0, 0, -0.03]);
+      const lift = t > P.toss ? add(palm, [0, 0, 0.12 * smooth((t - P.toss) / 0.15)]) : palm;
+      hand = t <= P.toss + 0.15 ? lift : lerp3(lift, hand, smooth((t - P.toss - 0.15) / 0.35));
+    }
+    const armF = bend(shF, hand, 0.3, 0.29, add([0, 0, -1], mul(rr, -0.5)));
+    return { f, r0, hips, r2, f2, chest, spine, neck, head, legs: legBones, racket: { pos: rk.pos, u, w, nRed }, grip, shP, shF, armP, armF };
+  }
+  function drawPlayer(i, t) {
+    const q = pose(i, t), shirt = COLORS.shirt[i], { f, r0, r2, f2 } = q;
+    for (const leg of q.legs) {
+      limb(leg.hip, leg.joint, 0.068, COLORS.shorts);
+      limb(leg.joint, leg.end, 0.05, COLORS.skin);
+      draw(BOX, M.basis(mul(r0, 0.1), mul(f, 0.26), [0, 0, 0.06], add(leg.end, add(mul(f, 0.05), [0, 0, -0.03]))), COLORS.shoe, 0.1);
+    }
+    draw(SPHERE, M.basis(mul(r2, 0.16), mul(f2, 0.11), [0, 0, 0.1], q.hips), COLORS.shorts);
+    draw(CYL, M.basis(mul(r2, 0.15), mul(f2, 0.1), sub(q.chest, q.hips), q.hips), shirt);
+    draw(SPHERE, M.basis(mul(r2, 0.2), mul(f2, 0.11), mul(q.spine, 0.08), q.chest), shirt);
+    limb(q.chest, q.neck, 0.05, COLORS.skin);
+    sphere(q.head, 0.105, COLORS.skin, 0.05);
+    sphere(add(q.head, add(mul(f2, -0.025), mul(q.spine, 0.025))), 0.104, COLORS.hair, 0.02);
+    // blade, rubbers (red on the forehand side) and handle
+    const { pos, u, w, nRed } = q.racket;
+    draw(CYL, M.basis(mul(w, 0.076), mul(u, 0.08), mul(nRed, 0.007), add(pos, mul(nRed, -0.0035))), COLORS.wood, 0.1);
+    draw(CYL, M.basis(mul(w, 0.074), mul(u, 0.078), mul(nRed, 0.002), add(pos, mul(nRed, 0.0035))), COLORS.red, 0.15);
+    draw(CYL, M.basis(mul(w, 0.074), mul(u, 0.078), mul(nRed, 0.002), add(pos, mul(nRed, -0.0055))), COLORS.black, 0.15);
+    draw(BOX, M.basis(mul(w, 0.026), mul(u, 0.1), mul(nRed, 0.022), add(pos, mul(u, -0.115))), COLORS.wood, 0.05);
+    for (const [sh, arm] of [[q.shP, q.armP], [q.shF, q.armF]]) {
+      limb(sh, arm.joint, 0.045, shirt);
+      limb(arm.joint, arm.end, 0.038, COLORS.skin);
+      sphere(arm.end, 0.042, COLORS.skin, 0.05);
+    }
+  }
+
+  // ---------------------------------------------------------------- the ball, its trail and marks
+  let showTrail = true, bigBall = false;
+  const ballR = () => T.ball_r * (bigBall ? 2 : 1);
+  function drawBall(t) {
+    const p = ballAt(t);
+    if (p) draw(BALL, M.basis([ballR(), 0, 0], [0, ballR(), 0], [0, 0, ballR()], p), COLORS.ball, 0.5);
+  }
+  function drawMarks(t) {
+    gl.depthMask(false);
+    for (let i = 0; i < 2; i++) {
+      const h = hipsAt(i, t);
+      drawSoft([h[0], h[1], 0.002], 0.4, 0.32, [0, 0, 0, 0.4]);
+    }
+    const p = ballAt(t);
+    if (p) {
+      const over = Math.abs(p[0]) <= T.half_w && Math.abs(p[1]) <= T.half_l;
+      if (!(over && p[2] < T.height)) {
+        const z = over ? T.height + 0.0012 : 0.002, hgt = Math.max(p[2] - z, 0), r = ballR() + 0.018 * hgt;
+        drawSoft([p[0], p[1], z], r, r, [0, 0, 0, 0.55 * Math.exp(-hgt / 1.2)]);
+      }
+    }
+    // where it came down, for a moment
+    for (const e of P.events) {
+      const age = t - e[0], kind = e[1];
+      if (age < 0 || age > 1.2 || !(kind === "bounce" || kind === "edge" || kind === "floor")) continue;
+      const pos = [e[2], e[3], (kind === "floor" ? 0 : T.height) + 0.0015], r = 0.03 + 0.05 * Math.min(age / 0.4, 1);
+      const c = kind === "edge" ? [1, 0.3, 0.2] : kind === "floor" ? [1, 1, 1] : [1, 0.85, 0.4];
+      drawSoft(pos, r, r, [c[0], c[1], c[2], (kind === "floor" ? 0.35 : 0.9) * (1 - age / 1.2)], true);
+    }
+    gl.depthMask(true);
+  }
+  function drawTrail(t) {
+    if (!showTrail) return;
+    const N = 26, span = 0.3, pts = [];
+    for (let k = 0; k <= N; k++) {
+      const tk = t - span * (1 - k / N);
+      if (tk >= P.start) pts.push(ballAt(tk));
+    }
+    if (pts.length < 2) return;
+    const data = [], c = COLORS.ball;
+    for (let k = 0; k < pts.length; k++) {
+      const p = pts[k], q = pts[Math.min(k + 1, pts.length - 1)], o = pts[Math.max(k - 1, 0)];
+      let side = cross(sub(q, o), sub(EYE, p));
+      side = len(side) < 1e-9 ? [0, 0, 0] : norm(side);
+      const u = k / (pts.length - 1), wdt = 0.011 * u * (bigBall ? 1.6 : 1), a = 0.55 * u * u;
+      const l = add(p, mul(side, wdt)), rt = add(p, mul(side, -wdt));
+      data.push(l[0], l[1], l[2], c[0], c[1], c[2], a, rt[0], rt[1], rt[2], c[0], c[1], c[2], a);
+    }
+    gl.useProgram(flat.p);
+    gl.uniformMatrix4fv(flat.u.uVP, false, VP);
+    gl.bindBuffer(gl.ARRAY_BUFFER, trailBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STREAM_DRAW);
+    const aP = flat.a("aPos"), aC = flat.a("aCol");
+    gl.enableVertexAttribArray(aP); gl.vertexAttribPointer(aP, 3, gl.FLOAT, false, 28, 0);
+    gl.enableVertexAttribArray(aC); gl.vertexAttribPointer(aC, 4, gl.FLOAT, false, 28, 12);
+    gl.depthMask(false);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, data.length / 7);
+    gl.depthMask(true);
+    gl.disableVertexAttribArray(aC);
+  }
+
+  // ---------------------------------------------------------------- the camera
+  const CAMS = [
+    { id: "tv", label: "ТВ", key: "1", az: -90, el: 22, dist: 10.0, at: [0, 0.4, 0.6] },
+    { id: "tv2", label: "С той стороны", key: "2", az: 90, el: 22, dist: 10.0, at: [0, -0.4, 0.6] },
+    { id: "side", label: "Сбоку", key: "3", az: 0, el: 12, dist: 9.0, at: [0, 0, 0.85] },
+    { id: "top", label: "Сверху", key: "4", az: -90, el: 88, dist: 10.5, at: [0, 0, 0.76] },
+    { id: "back", label: "За спиной", key: "5" },
+  ];
+  const cam = { az: -90, el: 22, dist: 10.0, at: [0, 0.4, 0.6] };
+  let camId = "tv", camFrom = null, camT0 = 0;
+  // behind the near player, following them
+  function backGoal() {
+    const h = hipsAt(0, t);
+    const eye = [h[0] * 0.5, h[1] - 2.4, 2.1], at = [h[0] * 0.2, 0.8, 0.8];
+    const d = sub(eye, at), dist = len(d);
+    return { az: Math.atan2(d[1], d[0]) * 180 / Math.PI, el: Math.asin(d[2] / dist) * 180 / Math.PI, dist, at };
+  }
+  function goalOf(id) {
+    return id === "back" ? backGoal() : CAMS.find((c) => c.id === id) || null;
+  }
+  function blendCam(from, to, u) {
+    let daz = to.az - from.az;
+    while (daz > 180) daz -= 360;
+    while (daz < -180) daz += 360;
+    cam.az = from.az + daz * u;
+    cam.el = lerp(from.el, to.el, u);
+    cam.dist = lerp(from.dist, to.dist, u);
+    cam.at = lerp3(from.at, to.at, u);
+  }
+  function setCam(id, instant) {
+    camId = id;
+    camFrom = instant ? null : { az: cam.az, el: cam.el, dist: cam.dist, at: cam.at.slice() };
+    camT0 = performance.now();
+    if (instant && P) blendCam(cam, goalOf(id), 1);
+    for (const b of document.querySelectorAll("#cams button")) b.classList.toggle("on", b.dataset.id === id);
+  }
+  function stepCam(now, dt) {
+    if (camId === "free") return;
+    const goal = goalOf(camId);
+    if (camFrom) {
+      const u = smooth((now - camT0) / 650);
+      blendCam(camFrom, goal, u);
+      if (u >= 1) camFrom = null;
+    } else if (camId === "back") {
+      blendCam({ az: cam.az, el: cam.el, dist: cam.dist, at: cam.at }, goal, 1 - Math.exp(-dt * 3));
+    } else {
+      blendCam(cam, goal, 1);
+    }
+  }
+  function viewProj(aspect) {
+    const az = cam.az * Math.PI / 180, el = cam.el * Math.PI / 180;
+    EYE = add(cam.at, mul([Math.cos(el) * Math.cos(az), Math.cos(el) * Math.sin(az), Math.sin(el)], cam.dist));
+    const up = cam.el > 85 ? [-Math.cos(az), -Math.sin(az), 0] : UP;
+    // 34° high, and at least 56° wide: a narrow window sees as much across as a wide one
+    const fov = Math.max(34 * Math.PI / 180, 2 * Math.atan(Math.tan(28 * Math.PI / 180) / aspect));
+    return M.mul(M.persp(Math.min(fov, 1.4), aspect, 0.08, 150), M.look(EYE, cam.at, up));
+  }
+  function freeCam() {
+    camId = "free";
+    camFrom = null;
+    for (const b of document.querySelectorAll("#cams button")) b.classList.remove("on");
+  }
+  // dragging turns the camera and the wheel brings it closer; the right button or Shift moves it
+  let drag = null;
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    canvas.classList.add("drag");
+    drag = drag || { pts: new Map() };
+    drag.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    drag.pan = e.button === 2 || e.shiftKey;
+    drag.pinch = null;
+  });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!drag || !drag.pts.has(e.pointerId)) return;
+    const prev = drag.pts.get(e.pointerId), dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+    drag.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (drag.pts.size === 2) {
+      const [a, b] = [...drag.pts.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (drag.pinch) { freeCam(); cam.dist = clamp(cam.dist * drag.pinch / Math.max(d, 1), 1.2, 30); }
+      drag.pinch = d;
+      return;
+    }
+    if (dx === 0 && dy === 0) return;
+    freeCam();
+    if (drag.pan) {
+      const az = cam.az * Math.PI / 180, right = [-Math.sin(az), Math.cos(az), 0], back = [Math.cos(az), Math.sin(az), 0];
+      const s = cam.dist * 0.0016;
+      cam.at = add(cam.at, add(mul(right, -dx * s), mul(cam.el > 60 ? mul(back, -1) : UP, dy * s)));
+    } else {
+      cam.az -= dx * 0.3;
+      cam.el = clamp(cam.el + dy * 0.25, 2, 88);
+    }
+  });
+  const endDrag = (e) => {
+    if (!drag) return;
+    drag.pts.delete(e.pointerId);
+    drag.pinch = null;
+    if (drag.pts.size === 0) { drag = null; canvas.classList.remove("drag"); }
+  };
+  canvas.addEventListener("pointerup", endDrag);
+  canvas.addEventListener("pointercancel", endDrag);
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    freeCam();
+    cam.dist = clamp(cam.dist * Math.exp(e.deltaY * 0.0012), 1.2, 30);
+  }, { passive: false });
+
+  // ---------------------------------------------------------------- playback
+  const SPEEDS = [[0.1, "0,1×"], [0.25, "¼×"], [0.5, "½×"], [1, "1×"]];
+  let t = 0, playing = true, speed = 1, auto = true, endWait = 0;
+  function setSpeed(s) {
+    speed = s;
+    for (const b of document.querySelectorAll("#speeds button")) b.classList.toggle("on", Number(b.dataset.s) === s);
+  }
+  function setPlaying(p) {
+    playing = p;
+    $("play").textContent = p ? "❚❚" : "▶";
+  }
+  function seek(x) {
+    t = clamp(x, P.start, P.end);
+    endWait = 0;
+    updateFeet(t, true);
+    lastT = t;
+  }
+  function choosePoint(k) {
+    pointIndex = clamp(k, 0, D.points.length - 1);
+    P = D.points[pointIndex];
+    seek(P.start);
+    buildTimeline();
+    showScore();
+    for (const el of document.querySelectorAll("#items .item")) el.classList.toggle("cur", Number(el.dataset.k) === pointIndex);
+    const cur = document.querySelector("#items .item.cur");
+    if (cur && $("list").classList.contains("open")) cur.scrollIntoView({ block: "nearest" });
+    try { history.replaceState(null, "", "#p=" + (pointIndex + 1)); } catch (err) { /* a file page may not keep it */ }
+  }
+  // the moments a little before each contact
+  const strokeMarks = () => played().map((s) => s.t - (s.n === 1 ? 0.7 : 0.35));
+  function jumpStroke(dir) {
+    const marks = strokeMarks();
+    if (dir > 0) {
+      const next = marks.find((m) => m > t + 0.02);
+      if (next !== undefined) seek(next);
+      else if (pointIndex + 1 < D.points.length) choosePoint(pointIndex + 1);
+    } else {
+      const prev = marks.filter((m) => m < t - 0.15).pop();
+      if (prev !== undefined) seek(prev);
+      else if (t - P.start > 0.3) seek(P.start);
+      else if (pointIndex > 0) { choosePoint(pointIndex - 1); seek(P.end); }
+    }
+  }
+  // when the point was decided: the error's end, or the ball getting past the one who missed it
+  function decidedAt() {
+    const last = P.strokes[P.strokes.length - 1];
+    if (!last) return P.start;
+    if (last.at) {
+      if (last.outcome === "whiff") return last.t + 0.1;
+      const after = P.events.filter((x) => x[0] > last.t + 1e-6);
+      const want = { net: ["net", "floor"], long: ["floor"], wide: ["floor"], edge: ["edge", "floor"] }[last.outcome];
+      const e = want ? after.find((x) => want.includes(x[1])) : after[0];
+      return e ? e[0] : last.t + 0.4;
+    }
+    const prev = [...P.strokes].reverse().find((x) => x.at);
+    const bounce = prev ? P.events.find((x) => x[0] > prev.t && x[1] === "bounce") : null;
+    return bounce ? bounce[0] + 0.35 : last.t;
+  }
+
+  // ---------------------------------------------------------------- the panels
+  function showScore() {
+    $("nameA").textContent = D.players[0].name;
+    $("nameB").textContent = D.players[1].name;
+    $("gamesA").textContent = P.games[0];
+    $("gamesB").textContent = P.games[1];
+    $("serveA").style.visibility = P.server === 0 ? "visible" : "hidden";
+    $("serveB").style.visibility = P.server === 1 ? "visible" : "hidden";
+    const meta = [];
+    if (D.points.length > 1) meta.push(`очко ${pointIndex + 1} из ${D.points.length}`);
+    meta.push(`матч ${P.match}, партия ${P.game}`);
+    if (P.lets > 0) meta.push(`переподач: ${P.lets}`);
+    $("meta").textContent = meta.join(" · ");
+  }
+  let shown = "";
+  function showCaption() {
+    const done = t >= decidedAt();
+    $("rowA").classList.toggle("win", done && P.winner === 0);
+    $("rowB").classList.toggle("win", done && P.winner === 1);
+    $("pointsA").textContent = P.score[0] + (done && P.winner === 0 ? 1 : 0);
+    $("pointsB").textContent = P.score[1] + (done && P.winner === 1 ? 1 : 0);
+    let s = null;
+    for (const x of P.strokes) if ((x.at ? x.t : decidedAt()) <= t + 1e-6) s = x;
+    let main, subline;
+    if (done) { main = P.result; subline = s ? `${s.n}. ${s.text}` : ""; }
+    else if (s) { main = `${s.n}. ${s.text}`; subline = P.label; }
+    else { main = `Подаёт ${D.players[P.server].name}`; subline = P.label; }
+    const key = (done ? "1" : "0") + main + "\u0000" + subline;
+    if (key === shown) return;
+    shown = key;
+    $("caption").classList.toggle("result", done);
+    $("capText").textContent = main;
+    $("capText").style.fontWeight = done ? "700" : "400";
+    $("capSub").textContent = subline;
+  }
+  function buildTimeline() {
+    const marks = $("marks"), span = P.end - P.start;
+    marks.innerHTML = "";
+    for (const s of played()) {
+      const el = document.createElement("div");
+      el.className = "tick";
+      el.style.left = (100 * (s.t - P.start) / span) + "%";
+      el.style.background = s.by === 0 ? "var(--a)" : "var(--b)";
+      el.title = `${s.n}. ${s.text}`;
+      marks.appendChild(el);
+    }
+    for (const e of P.events) {
+      if (e[1] !== "bounce") continue;
+      const el = document.createElement("div");
+      el.className = "bounce";
+      el.style.left = (100 * (e[0] - P.start) / span) + "%";
+      marks.appendChild(el);
+    }
+    $("timeline").setAttribute("aria-valuemax", fmt(span, 2));
+  }
+  function showTime() {
+    const span = P.end - P.start, u = (t - P.start) / span;
+    $("fill").style.width = (100 * u) + "%";
+    $("knob").style.left = (100 * u) + "%";
+    $("time").textContent = `${fmt(Math.max(t, 0), 2)} с · ${fmt(P.end, 2)} с`;
+    $("timeline").setAttribute("aria-valuenow", fmt(t - P.start, 2));
+  }
+  function buildList() {
+    const items = $("items");
+    items.innerHTML = "";
+    D.points.forEach((p, k) => {
+      const el = document.createElement("div");
+      el.className = "item";
+      el.dataset.k = k;
+      const num = document.createElement("span"); num.className = "k"; num.textContent = k + 1;
+      const w = document.createElement("span"); w.className = "w";
+      w.style.background = p.winner === 0 ? "var(--a)" : "var(--b)";
+      w.title = "выиграл " + D.players[p.winner].name;
+      const label = document.createElement("span"); label.textContent = p.label;
+      el.append(num, w, label);
+      el.addEventListener("click", () => { choosePoint(k); setPlaying(true); });
+      items.appendChild(el);
+    });
+  }
+  function timelineSeek(e) {
+    const r = $("timeline").getBoundingClientRect();
+    seek(P.start + clamp((e.clientX - r.left) / r.width, 0, 1) * (P.end - P.start));
+  }
+  let tlDrag = false;
+  $("timeline").addEventListener("pointerdown", (e) => { tlDrag = true; $("timeline").setPointerCapture(e.pointerId); timelineSeek(e); });
+  $("timeline").addEventListener("pointermove", (e) => { if (tlDrag) timelineSeek(e); });
+  $("timeline").addEventListener("pointerup", () => { tlDrag = false; });
+  $("timeline").addEventListener("keydown", (e) => {
+    const step = e.key === "ArrowLeft" ? -0.05 : e.key === "ArrowRight" ? 0.05 : 0;
+    if (step) { seek(t + step); e.preventDefault(); e.stopPropagation(); }
+  });
+
+  // ---------------------------------------------------------------- buttons and keys
+  for (const c of CAMS) {
+    const b = document.createElement("button");
+    b.textContent = c.label; b.dataset.id = c.id; b.title = `${c.label} (${c.key})`;
+    b.addEventListener("click", () => setCam(c.id));
+    $("cams").appendChild(b);
+  }
+  for (const [s, label] of SPEEDS) {
+    const b = document.createElement("button");
+    b.textContent = label; b.dataset.s = s;
+    b.addEventListener("click", () => setSpeed(s));
+    $("speeds").appendChild(b);
+  }
+  const toggle = (id, get, set) => $(id).addEventListener("click", () => { set(!get()); $(id).classList.toggle("on", get()); });
+  toggle("trailBtn", () => showTrail, (v) => { showTrail = v; });
+  toggle("bigBtn", () => bigBall, (v) => { bigBall = v; });
+  toggle("autoBtn", () => auto, (v) => { auto = v; });
+  function openList(open) {
+    $("list").classList.toggle("open", open);
+    $("listBtn").classList.toggle("on", open);
+    const cur = document.querySelector("#items .item.cur");
+    if (open && cur) cur.scrollIntoView({ block: "nearest" });
+  }
+  $("listBtn").addEventListener("click", () => openList(!$("list").classList.contains("open")));
+  $("listClose").addEventListener("click", () => openList(false));
+  $("helpBtn").addEventListener("click", () => $("help").classList.toggle("open"));
+  $("help").addEventListener("click", () => $("help").classList.remove("open"));
+  $("play").addEventListener("click", () => { if (!playing && t >= P.end - 1e-3) seek(P.start); setPlaying(!playing); });
+  $("prevStroke").addEventListener("click", () => jumpStroke(-1));
+  $("nextStroke").addEventListener("click", () => jumpStroke(1));
+  $("prevPoint").addEventListener("click", () => choosePoint(pointIndex - 1));
+  $("nextPoint").addEventListener("click", () => choosePoint(pointIndex + 1));
+  const KEYS = { t: "trailBtn", "е": "trailBtn", b: "bigBtn", "и": "bigBtn", l: "listBtn", "д": "listBtn", a: "autoBtn", "ф": "autoBtn" };
+  window.addEventListener("keydown", (e) => {
+    if (!D || e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key, lower = k.toLowerCase();
+    if (k === " ") { $("play").click(); e.preventDefault(); }
+    else if (k === "ArrowRight") { jumpStroke(1); e.preventDefault(); }
+    else if (k === "ArrowLeft") { jumpStroke(-1); e.preventDefault(); }
+    else if (k === "ArrowDown" || k === "PageDown") { choosePoint(pointIndex + 1); e.preventDefault(); }
+    else if (k === "ArrowUp" || k === "PageUp") { choosePoint(pointIndex - 1); e.preventDefault(); }
+    else if (k === "[" || k === "-" || k === "х") { const i = SPEEDS.findIndex((x) => x[0] === speed); setSpeed(SPEEDS[Math.max(i - 1, 0)][0]); }
+    else if (k === "]" || k === "=" || k === "+" || k === "ъ") { const i = SPEEDS.findIndex((x) => x[0] === speed); setSpeed(SPEEDS[Math.min(i + 1, SPEEDS.length - 1)][0]); }
+    else if (KEYS[lower]) $(KEYS[lower]).click();
+    else if (k === "?" || k === "/" || k === ",") $("help").classList.toggle("open");
+    else if (k === "Escape") { $("help").classList.remove("open"); openList(false); }
+    else { const c = CAMS.find((x) => x.key === k); if (c) setCam(c.id); }
+  });
+
+  // ---------------------------------------------------------------- the frame loop
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  }
+  let prevNow = null;
+  function frame(now) {
+    requestAnimationFrame(frame);
+    const dt = prevNow === null ? 0 : Math.min((now - prevNow) / 1000, 0.1);
+    prevNow = now;
+    if (!P) return;
+    if (playing) {
+      if (t < P.end) t = Math.min(t + dt * speed, P.end);
+      else if ((endWait += dt) > 1.0) {
+        endWait = 0;
+        if (auto && pointIndex + 1 < D.points.length) choosePoint(pointIndex + 1);
+        else setPlaying(false);
+      }
+    }
+    updateFeet(t, lastT === null || t < lastT || t - lastT > 0.2);
+    lastT = t;
+    resize();
+    stepCam(now, dt);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0.05, 0.06, 0.08, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    VP = viewProj(canvas.width / Math.max(canvas.height, 1));
+    drawHall();
+    drawTable();
+    drawPlayer(0, t);
+    drawPlayer(1, t);
+    drawBall(t);
+    drawMarks(t);
+    gl.depthMask(false);
+    drawNet();
+    gl.depthMask(true);
+    drawTrail(t);
+    showTime();
+    showCaption();
+  }
+
+  // ---------------------------------------------------------------- start
+  function start(data) {
+    if (!data || data.format !== "ttsim-replay" || !Array.isArray(data.points) || data.points.length === 0) {
+      empty.style.display = "flex";
+      return;
+    }
+    D = data;
+    T = Object.assign(T, D.table || {});
+    empty.style.display = "none";
+    document.title = `${D.title} — 3D-повтор`;
+    $("title").textContent = D.points.length > 1 ? `${D.points.length} очков` : "Счёт";
+    buildList();
+    const m = /p=(\d+)/.exec(location.hash);
+    choosePoint(m ? Number(m[1]) - 1 : 0);
+    setSpeed(1);
+    setPlaying(true);
+    setCam(camId === "free" ? "tv" : camId, true);
+    // a short reel opens with its list
+    if (D.points.length > 1 && D.points.length <= 12 && window.innerWidth >= 1400) openList(true);
+  }
+  function readFile(file) {
+    const fr = new FileReader();
+    fr.onload = () => { try { start(JSON.parse(fr.result)); } catch (err) { alert("Не прочитать файл: " + err.message); } };
+    fr.readAsText(file);
+  }
+  window.addEventListener("dragover", (e) => { e.preventDefault(); empty.classList.add("drop"); });
+  window.addEventListener("dragleave", () => empty.classList.remove("drop"));
+  window.addEventListener("drop", (e) => { e.preventDefault(); empty.classList.remove("drop"); if (e.dataTransfer.files[0]) readFile(e.dataTransfer.files[0]); });
+  $("file").addEventListener("change", (e) => { if (e.target.files[0]) readFile(e.target.files[0]); });
+
+  // a test hook: the page's state, and a way to show a moment
+  window.ttsimReplay = {
+    state: () => ({ point: pointIndex, t, playing, cam: camId, decided: P ? decidedAt() : null }),
+    show: (k, time, camera) => { setPlaying(false); choosePoint(k); seek(time); if (camera) setCam(camera, true); },
+    // for each contact of every point: how far the racket was from the ball, and the hand from the handle
+    contacts: () => D.points.flatMap((pt, k) => {
+      P = pt;
+      updateFeet(0, true);
+      return played().map((s) => {
+        const q = pose(s.by, s.t), b = ballAt(s.t);
+        return { point: k, n: s.n, kind: s.kind, racket: len(sub(q.racket.pos, b)), hand: len(sub(q.armP.end, q.grip)) };
+      });
+    }),
+    // every frame of every point: how far the hand was from the handle, and how low the chest went
+    frames: (step = 0.04) => {
+      const out = { frames: 0, gap1: 0, gap5: 0, worst: 0, lowChest: 0 };
+      D.points.forEach((pt) => {
+        P = pt;
+        updateFeet(P.start, true);
+        for (let x = P.start; x <= P.end; x += step) {
+          updateFeet(x, false);
+          for (let i = 0; i < 2; i++) {
+            const q = pose(i, x), gap = len(sub(q.armP.end, q.grip));
+            out.frames++;
+            if (gap > 0.01) out.gap1++;
+            if (gap > 0.05) out.gap5++;
+            out.worst = Math.max(out.worst, gap);
+            if (q.chest[2] < q.hips[2] + 0.1) out.lowChest++;
+          }
+        }
+      });
+      return out;
+    },
+  };
+
+  start(REPLAY);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Настольный теннис — симулятор</title>
+<link rel="stylesheet" href="css/app.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/addons/" } }
+</script>
+</head>
+<body>
+<main id="stage">
+  <canvas id="view"></canvas>
+
+  <div id="score" class="hud hidden">
+    <div class="row" data-i="0"><i class="mark"></i><span class="name"></span><span class="serve"></span><b class="games"></b><b class="points"></b></div>
+    <div class="row" data-i="1"><i class="mark"></i><span class="name"></span><span class="serve"></span><b class="games"></b><b class="points"></b></div>
+  </div>
+  <div id="label" class="hud hidden"></div>
+  <div id="caption" class="hud hidden"><div class="head"></div><div class="ball"></div></div>
+  <div id="result" class="hud hidden"></div>
+  <div id="busy" class="hud"><div class="spinner"></div><div class="text">Загружаю зал и игроков…</div></div>
+
+  <footer id="bar" class="hidden">
+    <div class="line">
+      <button id="prev" title="Предыдущее очко (←)">⏮</button>
+      <button id="play" title="Пуск / пауза (пробел)" class="big">▶</button>
+      <button id="next" title="Следующее очко (→)">⏭</button>
+      <input id="time" type="range" min="0" max="1000" value="0" step="1" title="Время в очке">
+      <span id="clock">0,0 / 0,0 с</span>
+    </div>
+    <div class="line small">
+      <select id="points" title="Очки матча"></select>
+      <label title="Скорость воспроизведения ([ и ])">Скорость
+        <select id="speed">
+          <option value="0.1">0,1×</option><option value="0.25">0,25×</option><option value="0.5">0,5×</option>
+          <option value="1" selected>1×</option><option value="2">2×</option>
+        </select>
+      </label>
+      <label title="Камера (1–8). Свободная: мышь — повернуть, колесо — ближе и дальше, W A S D — ходить, E и Q — выше и ниже, с Shift — быстрее">Камера
+        <select id="camera">
+          <option value="tv">ТВ</option><option value="front">ТВ с другой стороны</option><option value="wtt">Сбоку сверху, как на WTT</option>
+          <option value="back">Из-за спины</option>
+          <option value="side">Сбоку</option><option value="close">Крупно</option><option value="wide">Общий план</option>
+          <option value="free">Свободная (мышь и WASD)</option>
+        </select>
+      </label>
+      <label title="Сразу играть следующее очко"><input id="auto" type="checkbox" checked> дальше сам</label>
+      <label title="Качество картинки">Картинка
+        <select id="quality"><option value="high">лучше</option><option value="fast">быстрее</option></select>
+      </label>
+      <span id="fps"></span>
+      <button id="sound" title="Звук (M)">🔊</button>
+      <button id="togglePanel" title="Показать или спрятать панель">☰</button>
+    </div>
+  </footer>
+</main>
+
+<aside id="panel">
+  <h1>Симулятор настольного тенниса</h1>
+  <section class="players">
+    <div class="player" data-i="0"></div>
+    <div class="player" data-i="1"></div>
+  </section>
+
+  <section class="box">
+    <h2>Матч</h2>
+    <div class="grid2">
+      <label>До побед в партиях
+        <select id="bestOf"><option value="1">1 партия</option><option value="3">2 из 3</option><option value="5" selected>3 из 5</option><option value="7">4 из 7</option></select>
+      </label>
+      <label>Сид
+        <span class="seed"><input id="seed" type="number" min="0" max="4294967295" value="1"><button id="dice" title="Случайный сид">🎲</button></span>
+      </label>
+    </div>
+    <button id="playMatch" class="primary">Сыграть матч</button>
+    <div id="matchInfo" class="info"></div>
+  </section>
+
+  <section class="box">
+    <h2>Серия матчей</h2>
+    <div class="grid2">
+      <label>Матчей
+        <select id="matches"><option value="100">100</option><option value="1000" selected>1 000</option><option value="5000">5 000</option><option value="10000">10 000</option></select>
+      </label>
+      <div class="buttons"><button id="runSeries" class="primary">Запустить</button><button id="stopSeries" disabled>Стоп</button></div>
+    </div>
+    <div id="progress" class="progress hidden"><div class="fill"></div><span class="text"></span></div>
+    <div id="seriesHead" class="info"></div>
+    <details id="seriesText" class="hidden"><summary>Весь отчёт</summary><pre></pre></details>
+  </section>
+
+  <section class="box about">
+    <p>Каждое очко сыграно моделью <code>ttsim</code>: физика мяча, правила ITTF, решения и ошибки игроков.
+    Тела ставит браузер: три ключевые позы руки на каждый удар, как в роликах Blender, корпус и бёдра,
+    взгляд за мячом; ноги — сплит-степ перед каждым ударом соперника и решительные шаги.</p>
+  </section>
+</aside>
+
+<div id="pop" class="pop hidden"></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

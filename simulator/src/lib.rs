@@ -1,0 +1,29 @@
+//! A table tennis match simulator: the ball's physics, the ITTF rules and models of the
+//! players, fast enough to play thousands of matches between two player types.
+pub mod aim;
+pub mod archetypes;
+pub mod body;
+pub mod chain;
+pub mod flight;
+pub mod frame;
+pub mod json;
+pub mod lost;
+pub mod luck;
+pub mod matchplay;
+pub mod perception;
+pub mod physics;
+pub mod player;
+pub mod racket;
+pub mod rally;
+pub mod replay;
+pub mod report;
+pub mod rng;
+pub mod rules;
+pub mod series;
+pub mod serve;
+pub mod solve;
+pub mod stats;
+pub mod strokes;
+pub mod tactics;
+pub mod vec3;
+pub mod whatif;

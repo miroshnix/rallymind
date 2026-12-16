@@ -1,0 +1,19 @@
+[package]
+name = "ttsim"
+version = "0.1.0"
+edition = "2024"
+description = "Table tennis match simulator: ball physics, ITTF rules and player models"
+publish = false
+
+# No dependencies: the random numbers, the parallel runner and the JSON output are our own,
+# so the core builds offline and later compiles to WebAssembly as it is.
+[dependencies]
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+
+# The simulations are too slow unoptimized, tests included.
+[profile.dev]
+opt-level = 2

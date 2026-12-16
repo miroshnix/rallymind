@@ -1,0 +1,440 @@
+{
+ "why": "The racket read off the frames by eye (grid_sheet.py and swing crops): the tip of the blade (or, where the blade is edge-on, the two ends of its head, in no order) and which rubber shows: R red (Fan's backhand), B black (his forehand, DHS Hurricane), E edge-on; 'kmin', where given, how squarely that rubber faces the camera at least (the head's short axis over its long one, 0.25 if not given). Coordinates are in the crop shown, whose corner 'origin' says where: 'grid' crops are 320 px around the wrist (grid_origins.json), 'swing' crops 320 x 300 from (wrist x + 30 - 160, wrist y - 10 - 150), 'full' the whole frame (the contact frames, read again at four times zoom).",
+ "marks": [
+  {
+   "i": 100,
+   "crop": "grid",
+   "tip": [
+    285,
+    197
+   ],
+   "face": "B",
+   "kmin": 0.5
+  },
+  {
+   "i": 102,
+   "crop": "grid",
+   "tip": [
+    290,
+    205
+   ],
+   "face": "B",
+   "kmin": 0.5
+  },
+  {
+   "i": 104,
+   "crop": "grid",
+   "tip": [
+    282,
+    232
+   ],
+   "face": "B",
+   "kmin": 0.5
+  },
+  {
+   "i": 106,
+   "crop": "grid",
+   "tip": [
+    282,
+    202
+   ],
+   "face": "B",
+   "kmin": 0.5
+  },
+  {
+   "i": 108,
+   "crop": "grid",
+   "tip": [
+    215,
+    262
+   ],
+   "face": "B",
+   "kmin": 0.5
+  },
+  {
+   "i": 110,
+   "crop": "grid",
+   "tip": [
+    225,
+    258
+   ],
+   "face": "B",
+   "kmin": 0.5
+  },
+  {
+   "i": 112,
+   "crop": "grid",
+   "tip": [
+    140,
+    240
+   ]
+  },
+  {
+   "i": 114,
+   "crop": "grid",
+   "tip": [
+    105,
+    228
+   ]
+  },
+  {
+   "i": 116,
+   "crop": "grid",
+   "tip": [
+    110,
+    215
+   ]
+  },
+  {
+   "i": 118,
+   "crop": "grid",
+   "tip": [
+    85,
+    162
+   ]
+  },
+  {
+   "i": 120,
+   "crop": "grid",
+   "tip": [
+    55,
+    112
+   ],
+   "face": "R"
+  },
+  {
+   "i": 122,
+   "crop": "grid",
+   "tip": [
+    45,
+    100
+   ],
+   "face": "R"
+  },
+  {
+   "i": 124,
+   "crop": "grid",
+   "tip": [
+    85,
+    68
+   ],
+   "face": "R"
+  },
+  {
+   "i": 126,
+   "crop": "grid",
+   "tip": [
+    85,
+    66
+   ],
+   "face": "R"
+  },
+  {
+   "i": 128,
+   "crop": "grid",
+   "tip": [
+    115,
+    62
+   ]
+  },
+  {
+   "i": 129,
+   "crop": "swing",
+   "line": [
+    [
+     100,
+     100
+    ],
+    [
+     170,
+     160
+    ]
+   ],
+   "face": "E"
+  },
+  {
+   "i": 130,
+   "crop": "swing",
+   "line": [
+    [
+     100,
+     110
+    ],
+    [
+     175,
+     170
+    ]
+   ],
+   "face": "E"
+  },
+  {
+   "i": 131,
+   "crop": "swing",
+   "line": [
+    [
+     105,
+     115
+    ],
+    [
+     160,
+     165
+    ]
+   ],
+   "tip": [
+    160,
+    165
+   ],
+   "face": "E"
+  },
+  {
+   "i": 132,
+   "crop": "swing",
+   "line": [
+    [
+     125,
+     140
+    ],
+    [
+     210,
+     210
+    ]
+   ],
+   "tip": [
+    210,
+    210
+   ],
+   "face": "E"
+  },
+  {
+   "i": 133,
+   "crop": "swing",
+   "line": [
+    [
+     120,
+     165
+    ],
+    [
+     225,
+     235
+    ]
+   ],
+   "tip": [
+    225,
+    235
+   ],
+   "face": "E"
+  },
+  {
+   "i": 134,
+   "crop": "swing",
+   "line": [
+    [
+     150,
+     180
+    ],
+    [
+     240,
+     260
+    ]
+   ],
+   "tip": [
+    240,
+    260
+   ],
+   "face": "E"
+  },
+  {
+   "i": 135,
+   "crop": "swing",
+   "line": [
+    [
+     165,
+     170
+    ],
+    [
+     240,
+     275
+    ]
+   ],
+   "tip": [
+    240,
+    275
+   ],
+   "face": "E"
+  },
+  {
+   "i": 136,
+   "crop": "full",
+   "tip": [
+    590,
+    928
+   ],
+   "face": "E"
+  },
+  {
+   "i": 137,
+   "crop": "full",
+   "tip": [
+    599,
+    942
+   ],
+   "face": "R",
+   "kmin": 0.05
+  },
+  {
+   "i": 138,
+   "crop": "full",
+   "tip": [
+    600,
+    954
+   ],
+   "face": "R",
+   "kmin": 0.05
+  },
+  {
+   "i": 139,
+   "crop": "full",
+   "tip": [
+    599,
+    960
+   ],
+   "face": "R",
+   "kmin": 0.05
+  },
+  {
+   "i": 140,
+   "crop": "grid",
+   "tip": [
+    255,
+    290
+   ],
+   "face": "R",
+   "kmin": 0.5
+  },
+  {
+   "i": 142,
+   "crop": "grid",
+   "tip": [
+    230,
+    285
+   ],
+   "face": "R",
+   "kmin": 0.5
+  },
+  {
+   "i": 144,
+   "crop": "grid",
+   "tip": [
+    235,
+    280
+   ],
+   "face": "R",
+   "kmin": 0.5
+  },
+  {
+   "i": 146,
+   "crop": "grid",
+   "tip": [
+    225,
+    270
+   ],
+   "face": "R",
+   "kmin": 0.5
+  },
+  {
+   "i": 150,
+   "crop": "grid",
+   "tip": [
+    235,
+    265
+   ],
+   "face": "R",
+   "kmin": 0.5
+  },
+  {
+   "i": 156,
+   "crop": "grid",
+   "tip": [
+    245,
+    262
+   ],
+   "face": "R",
+   "kmin": 0.5
+  },
+  {
+   "i": 162,
+   "crop": "grid",
+   "tip": [
+    270,
+    255
+   ],
+   "face": "R",
+   "kmin": 0.5
+  },
+  {
+   "i": 168,
+   "crop": "grid",
+   "tip": [
+    235,
+    248
+   ],
+   "face": "R",
+   "kmin": 0.5
+  },
+  {
+   "i": 174,
+   "crop": "grid",
+   "tip": [
+    235,
+    235
+   ],
+   "face": "R",
+   "kmin": 0.5
+  },
+  {
+   "i": 180,
+   "crop": "grid",
+   "tip": [
+    230,
+    185
+   ],
+   "face": "R"
+  },
+  {
+   "i": 186,
+   "crop": "grid",
+   "tip": [
+    240,
+    145
+   ],
+   "face": "E"
+  },
+  {
+   "i": 192,
+   "crop": "grid",
+   "tip": [
+    225,
+    130
+   ],
+   "face": "E"
+  },
+  {
+   "i": 210,
+   "crop": "grid",
+   "tip": [
+    178,
+    118
+   ],
+   "face": "E"
+  },
+  {
+   "i": 216,
+   "crop": "grid",
+   "tip": [
+    192,
+    118
+   ],
+   "face": "E"
+  }
+ ]
+}

@@ -1,0 +1,17 @@
+# Renders and Blender sessions: made again by the scripts
+renders/
+*.blend
+*.blend1
+
+# The broadcast video's frames and what is made from them stay out of git: they are someone
+# else's footage, saved only for this analysis (README, «Как получено движение», step 1)
+video/real/*/frames/
+video/real/*/work/masked/
+video/real/*/work/*.png
+
+# The first attempt, on an AI-made short that was dropped
+video/frames/
+video/check/
+video/work/
+
+__pycache__/
