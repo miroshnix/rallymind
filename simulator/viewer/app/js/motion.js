@@ -14,6 +14,7 @@
 //
 // Pure: three.js maths only, so node runs it too (the checks in the README).
 import { Vector2, Vector3, Quaternion, Matrix4 } from "../vendor/three/build/three.module.js";
+import { ServeClip, ServeFit, LEAD } from "./serveclip.js";
 
 const DEG = Math.PI / 180;
 export const FPS = 60;
@@ -151,6 +152,9 @@ export class Rig {
     this.rigMatrix = new Matrix4().fromArray(j.rig_matrix).transpose();
     this.gripFh = new Matrix4().fromArray(j.grip_fh).transpose(); // the racket in the wrist's frame
     this.gripBh = this.gripFh.clone().multiply(new Matrix4().makeScale(-1, 1, -1)); // +z out of the backhand
+    this.gripQP = [new Quaternion(), new Vector3()];
+    this.gripFh.decompose(this.gripQP[1], this.gripQP[0], new Vector3());
+    this.clip = null; // the pendulum serve's clip (attachClip)
     this.sweet = vec(j.sweet);
     this.fingers = new Map(Object.entries(j.fingers).map(([n, q]) => [n, new Quaternion(q[1], q[2], q[3], q[0])]));
     const H = this.H;
@@ -442,14 +446,20 @@ function intoTable(p, r) {
 /** How deep a sphere of radius r at p is in the table's top or the frame under its edges (m; 0 or
  *  less: clear): under them is free, as for a leg going in under the table. */
 function slabIn(p, r) {
-  const box = (hx, hy, z0, z1) => {
-    const qx = Math.abs(p.x) - hx,
-      qy = Math.abs(p.y) - hy,
-      qz = Math.abs(p.z - 0.5 * (z0 + z1)) - 0.5 * (z1 - z0);
-    return r - Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0)) - Math.min(Math.max(qx, qy, qz), 0);
-  };
+  return slabAt(p.x, p.y, p.z, r);
+}
+/** slabIn of a sphere at (x, y, z). */
+function slabAt(x, y, z, r) {
   const mid = TABLE.z1 - 0.025; // (the top's underside)
-  return Math.max(box(TABLE.x, TABLE.y, mid, TABLE.z1), box(TABLE.x - 0.04, TABLE.y - TABLE.frame, TABLE.z0, mid));
+  return Math.max(boxAt(x, y, z, r, TABLE.x, TABLE.y, mid, TABLE.z1), boxAt(x, y, z, r, TABLE.x - 0.04, TABLE.y - TABLE.frame, TABLE.z0, mid));
+}
+/** How deep a sphere of radius r at (x, y, z) is in a box about the table's middle line, hx and hy
+ *  to its sides, from height z0 to z1 (m; 0 or less: clear). */
+function boxAt(x, y, z, r, hx, hy, z0, z1) {
+  const qx = Math.abs(x) - hx,
+    qy = Math.abs(y) - hy,
+    qz = Math.abs(z - 0.5 * (z0 + z1)) - 0.5 * (z1 - z0);
+  return r - Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0)) - Math.min(Math.max(qx, qy, qz), 0);
 }
 // The trunk as the drawn body is round its spine: spheres a little in front of its bones (the belly
 // and the chest stand out 16-21 cm in front of them, the back 7-11 cm behind), as [bone, how far in
@@ -465,9 +475,13 @@ const TRUNK = [
 /** How deep a sphere of the trunk (radius r at p) is in the table (m; 0 or less: clear): under it
  *  is no way out for the trunk, as it is for a leg. */
 function blockIn(p, r) {
-  const qx = Math.abs(p.x) - TABLE.x,
-    qy = Math.abs(p.y) - TABLE.y,
-    qz = p.z - TABLE.z1;
+  return blockAt(p.x, p.y, p.z, r);
+}
+/** blockIn of a sphere at (x, y, z). */
+function blockAt(x, y, z, r) {
+  const qx = Math.abs(x) - TABLE.x,
+    qy = Math.abs(y) - TABLE.y,
+    qz = z - TABLE.z1;
   return r - Math.hypot(Math.max(qx, 0), Math.max(qy, 0), Math.max(qz, 0)) - Math.min(Math.max(qx, qy, qz), 0);
 }
 /** How deep the trunk of a pose is in the table (m; 0 or less: clear), and the hip joints with it. */
@@ -1173,6 +1187,313 @@ function aimEyes(pose, target, limit = 35.0) {
   }
 }
 
+// ----------------------------------------------------------------------------- the serve's clip
+// Fan Zhendong's pendulum serve (serveclip.js) plays every pendulum serve: moved to where the
+// simulation meets the ball (clipFit), the ball tossed as he tosses it (adaptServes), handed over
+// to the planned motion before the opponent's return (Body.poseAt).
+const CLIP_TURN = 0.7; // of the turn between his ball's way off the racket and the serve's
+const CLIP_TURN_MAX = 15 * DEG;
+const CLIP_TURN_TABLE = 30 * DEG; // the furthest it turns from that to keep the body out of the table
+const CLIP_BODY = [0.6, -0.07, 0.1]; // the body's share of the contact's height, and its range (m)
+const CLIP_CLEAR = 0.01; // m the trunk keeps off the table
+const CLIP_REACH = 0.94; // of the racket arm's length, the furthest from the shoulder its wrist goes at the contact
+const CLIP_THIGHS_TO = 0.1; // s after the contact up to which the clip keeps its thighs out of the table
+const CLIP_THIGHS_POSED = 10; // frames of the clip posed to see how deep its thighs go (those deepest moved as the body)
+const HANDOVER = 0.3; // s over which the clip hands the body to the planned motion
+const CLIP_BEFORE_BACK = 0.22; // s before the opponent's return the planned motion has the body
+// s after the contact the clip hands the body over by at the latest: its recovery is the
+// planner's (the capture's feet slide over the floor once the right one sets off, 0.07 s after it)
+const CLIP_LAST = 0.33;
+const CLIP_FEET = 0.08; // s over which the feet go over to the planned ones after the clip
+
+function slerpQ(a, b, u) {
+  const q = b.clone();
+  if (a.dot(q) < 0) q.set(-q.x, -q.y, -q.z, -q.w);
+  return a.clone().slerp(q, u);
+}
+
+/** Gives the rig the serve's clip (assets/serve_pendulum.json), with what clipFit keeps out of
+ *  the table, every frame where the clip has it: its trunk (spheres of it), its thighs (as round
+ *  as the drawn body, from the hip joint to the knee), and the free hand
+ *  (its wrist, knuckles and fingertips, and the ball on its palm until the release) and the middle
+ *  of its forearm. */
+export function attachClip(rig, j) {
+  const clip = new ServeClip(j);
+  const still = new ServeFit(clip.contact, clip.contact, 0, 0, 0);
+  // (the trunk's and the thighs' balls as numbers, [x, y, z, r] each, x and y from the contact,
+  // which clipFit turns them about: the thighs a frame's after another's)
+  const trunk = [],
+    thighs = [];
+  const put = (arr, p, r) => arr.push(p.x - clip.contact.x, p.y - clip.contact.y, p.z, r);
+  clip.hand = [];
+  for (let k = 0; k < clip.n; k++) {
+    const pose = posedClip(rig, clip, still, clip.frameTime(k));
+    for (const x of ["L", "R"]) put(trunk, pose.head(`upperleg01.${x}`), THIGH_R[0]);
+    for (const [n, f, u, r] of TRUNK) put(trunk, V(0, f, u).applyQuaternion(pose.D.get(n)).add(pose.head(n)), r);
+    for (const [p, r] of thighBalls(pose)) put(thighs, p, r);
+    const hand = [[pose.head("wrist.L"), 0.03, 1]];
+    for (const n of ["finger2-1.L", "finger4-1.L", "finger5-1.L"]) hand.push([pose.head(n), 0.016, 1]);
+    for (let f = 1; f <= 5; f++) hand.push([pose.head(`finger${f}-3.L`), 0.026, 1]);
+    // (the middle of the forearm goes up half as far as the hand)
+    hand.push([pose.head("lowerarm01.L").lerp(pose.head("wrist.L"), 0.5), 0.035, 0.5]);
+    if (k <= clip.kRelease) {
+      const s = clip.sample(clip.frameTime(k));
+      hand.push([s.arms.L.W.clone().add(s.palm.clone().applyQuaternion(s.arms.L.D)), BALL_R + 0.005, 1]);
+    }
+    clip.hand.push(hand);
+  }
+  // the racket arm at the contact: from the wrist's target to the shoulder, and how far it reaches
+  const pose = posedClip(rig, clip, still, 0);
+  clip.toShoulder = pose.head("upperarm01.R").sub(clip.sample(0).arms.R.W);
+  clip.armReach = CLIP_REACH * (rig.H.get("lowerarm01.R").distanceTo(rig.H.get("upperarm01.R")) + rig.H.get("wrist.R").distanceTo(rig.H.get("lowerarm01.R")));
+  clip.trunk = Float64Array.from(trunk);
+  clip.thighs = Float64Array.from(thighs);
+  clip.rig = rig;
+  rig.clip = clip;
+  return clip;
+}
+
+/** A pose's thighs as balls as round as the drawn body, [centre, radius], from the hip joint to the
+ *  knee (as viewer/check.mjs has them). */
+function thighBalls(pose) {
+  const out = [];
+  for (const s of ["L", "R"])
+    for (const u of THIGH_AT) out.push([pose.head(`upperleg01.${s}`).lerp(pose.head(`lowerleg01.${s}`), u), THIGH_R[0] + (THIGH_R[1] - THIGH_R[0]) * u]);
+  return out;
+}
+const THIGH_AT = [0, 0.1, 0.3, 0.5, 0.7, 0.9]; // of the way from the hip joint to the knee
+const THIGH_BALLS = 2 * THIGH_AT.length;
+
+/** Which way an arm's elbow bends from the line from its shoulder to its wrist (unit). */
+function armPole(pose, s) {
+  const S = pose.head(`upperarm01.${s}`),
+    E = pose.head(`lowerarm01.${s}`);
+  const axis = pose.head(`wrist.${s}`).sub(S).normalize();
+  const o = E.sub(S);
+  return o.sub(axis.multiplyScalar(o.dot(axis))).normalize();
+}
+
+/** How deep the free hand and arm are in the table (m; 0 or less: clear), as Body.leftArm sees it. */
+function freeArmIn(pose) {
+  return Math.max(
+    intoTable(pose.head("wrist.L"), 0.03),
+    intoTable(pose.head("wrist.L").lerp(pose.head("finger3-1.L"), 0.6), 0.025),
+    ...["finger2-1.L", "finger4-1.L", "finger5-1.L"].map((n) => intoTable(pose.head(n), 0.016)),
+    ...[1, 2, 3, 4, 5].map((f) => intoTable(pose.head(`finger${f}-3.L`), 0.026)),
+    intoTable(pose.head("lowerarm01.L"), 0.045),
+    intoTable(pose.head("lowerarm01.L").lerp(pose.head("wrist.L"), 0.5), 0.035),
+    intoTable(pose.head("upperarm01.L").lerp(pose.head("lowerarm01.L"), 0.5), 0.045),
+  );
+}
+
+/** A value per frame eased over time: each the most of those within `reach` frames, then blurred. */
+function easedUp(arr, reach, soft) {
+  const wide = arr.map((_, i) => Math.max(...arr.slice(Math.max(0, i - reach), i + reach + 1)));
+  return blur(blur(wide, soft), soft);
+}
+
+/** How the clip is moved to a serve met at P (own frame) whose ball goes off with velocity out:
+ *  turned about the contact some way toward the ball's way (and further, as little as keeps the
+ *  trunk out of the table; past that the body stands further out, the hand reaching back to the
+ *  ball), the contact's height taken by the legs and the racket arm. */
+export function clipFit(clip, P, out) {
+  const azC = Math.atan2(clip.vOut.x, clip.vOut.y);
+  const az = out && Math.hypot(out.x, out.y) > 0.5 ? Math.atan2(out.x, out.y) : azC;
+  const want = clamp(-CLIP_TURN * wrapPi(az - azC), -CLIP_TURN_MAX, CLIP_TURN_MAX);
+  const dz = P.z - clip.contact.z;
+  const dzBody = clamp(CLIP_BODY[0] * dz, CLIP_BODY[1], CLIP_BODY[2]);
+  const make = (yaw, off, zb = dzBody) => new ServeFit(clip.contact, P, yaw, zb, dz - zb, off);
+  // (the balls of the clip's own where the fit has them, ball i of B: turned about the contact,
+  // moved to P and off the table by off, and up by dzBody, as ServeFit.point moves them)
+  const moved = (fit) => [Math.cos(fit.yaw), Math.sin(fit.yaw), P.x + fit.off.x, P.y + fit.off.y, fit.dzBody];
+  const ball = ([c, s, ox, oy, zb], B, i) => V(c * B[i] - s * B[i + 1] + ox, s * B[i] + c * B[i + 1] + oy, B[i + 2] + zb);
+  const depth = (fit) => {
+    const m = moved(fit),
+      [c, s, ox, oy, zb] = m,
+      B = clip.trunk;
+    let d = -1,
+      deep = -1;
+    for (let i = 0; i < B.length; i += 4) {
+      const e = blockAt(c * B[i] - s * B[i + 1] + ox, s * B[i] + c * B[i + 1] + oy, B[i + 2] + zb, B[i + 3]);
+      if (e > d) {
+        d = e;
+        deep = i;
+      }
+    }
+    return [d, deep < 0 ? null : ball(m, B, deep)];
+  };
+  const freed = (fit) => {
+    // the free hand (and the ball on it) over the table, not in it: how much higher it goes
+    const need = clip.hand.map((pts) => Math.max(0, ...pts.map(([p, r, share]) => intoTable(fit.point(p), r) / share)));
+    if (need.some((x) => x > 0)) fit.liftL = easedUp(need.map((x) => (x > 0 ? x + 0.01 : 0)), 14, 4);
+    return fit;
+  };
+  // the thighs out of the table's top too, until the handover, as the clip's legs pose them: not
+  // moved with the body as the trunk is (a body lower or higher than his bends the knees more or
+  // less), so the frames where so moved they would go deepest posed again; the body further out
+  // by as deep as they go, off the face of the table they are by
+  const kLast = Math.min(clip.n - 1, Math.floor((CLIP_THIGHS_TO - clip.t0) / clip.dt));
+  const per = 4 * THIGH_BALLS;
+  const thighsIn = (fit) => {
+    const [c, s, ox, oy, zb] = moved(fit),
+      B = clip.thighs;
+    const rough = [];
+    for (let k = 0; k <= kLast; k++) {
+      let d = -Infinity;
+      for (let i = k * per; i < (k + 1) * per; i += 4) d = Math.max(d, slabAt(c * B[i] - s * B[i + 1] + ox, s * B[i] + c * B[i + 1] + oy, B[i + 2] + zb, B[i + 3]));
+      rough.push([d, k]);
+    }
+    rough.sort((a, b) => b[0] - a[0]);
+    let d = -1,
+      at = null;
+    for (const [, k] of rough.slice(0, CLIP_THIGHS_POSED))
+      for (const [p, r] of thighBalls(posedClip(clip.rig, clip, fit, clip.frameTime(k)))) {
+        const e = slabIn(p, r);
+        if (e > d) [d, at] = [e, p];
+      }
+    return [d, at];
+  };
+  const thighsOut = (fit) => {
+    for (let it = 0; it < 4; it++) {
+      const [d, at] = thighsIn(fit);
+      if (d <= 0) break;
+      const qx = Math.abs(at.x) - TABLE.x,
+        qy = Math.abs(at.y) - TABLE.y;
+      const add = qx > qy ? V(Math.sign(at.x) * (d + 0.003), 0, 0) : V(0, Math.sign(at.y) * (d + 0.003), 0);
+      fit = make(fit.yaw, fit.off.clone().add(add), fit.dzBody);
+    }
+    return fit;
+  };
+  let best = null;
+  for (let k = 0; k * DEG <= CLIP_TURN_TABLE + 1e-9; k++)
+    for (const sg of k ? [1, -1] : [1]) {
+      const fit = make(want + sg * k * DEG);
+      const [d] = depth(fit);
+      if (d <= -CLIP_CLEAR) return freed(thighsOut(fit));
+      if (!best || d < best[0]) best = [d, fit.yaw];
+    }
+  // the body further out, off the face of the table the trunk is deepest by
+  const outFrom = (yaw, zb) => {
+    let off = V(0, 0, 0);
+    for (let it = 0; it < 6; it++) {
+      const [d, at] = depth(make(yaw, off, zb));
+      if (d <= -CLIP_CLEAR) break;
+      const qx = Math.abs(at.x) - TABLE.x,
+        qy = Math.abs(at.y) - TABLE.y;
+      off = off.add(qx > qy ? V(Math.sign(at.x) * (d + CLIP_CLEAR), 0, 0) : V(0, Math.sign(at.y) * (d + CLIP_CLEAR), 0));
+    }
+    return make(yaw, off, zb);
+  };
+  // how far the racket arm reaches at the contact (the wrist's target there from the shoulder)
+  const reach = (fit) => clip.toShoulder.clone().applyQuaternion(fit.q).add(fit.off).add(V(0, 0, -fit.dzArm)).length();
+  const fit = thighsOut(outFrom(best[1], dzBody));
+  if (reach(fit) <= clip.armReach) return freed(fit);
+  // further out than the hand reaches back: of the fits it does reach from (at any of the turns,
+  // the body also as high as his, the arm alone taking a low contact), the least change from that
+  let pick = null;
+  for (const zb of dzBody < 0 ? [dzBody, 0] : [dzBody])
+    for (let k = -CLIP_TURN_TABLE / DEG; k <= CLIP_TURN_TABLE / DEG + 1e-9; k++) {
+      const f = outFrom(want + k * DEG, zb);
+      const miss = Math.max(0, reach(f) - clip.armReach);
+      const cost = f.off.length() + 0.3 * Math.abs(f.yaw - best[1]) + Math.abs(zb - dzBody);
+      if (!pick || miss < pick[0] - 1e-9 || (miss <= pick[0] + 1e-9 && cost < pick[1])) pick = [miss, cost, f];
+    }
+  return freed(thighsOut(pick[2]));
+}
+
+/** The serves of a replay the clip plays, tossed as it tosses: on the server's palm, then up and
+ *  down to where the simulation meets the ball, in place of the simulation's short straight toss
+ *  (the simulation decides only where and when it is met). Changes the replay in place. */
+export function adaptServes(replay, rig) {
+  const clip = rig.clip;
+  if (!clip) return replay;
+  for (const p of replay.points) {
+    const s = p.strokes.find((x) => x.n === 1);
+    if (!s || s.tech !== clip.tech || !s.at || s.outcome === "no_shot" || Math.abs(s.t) > 1e-6 || p.clipServe) continue;
+    const far = s.by === 1;
+    const sx = (far ? -1 : 1) * (replay.players[s.by].left ? -1 : 1),
+      sy = far ? -1 : 1;
+    const own = (a) => V(sx * a[0], sy * a[1], a[2]);
+    const fit = clipFit(clip, own(s.at), s.out ? own(s.out) : null);
+    const flat = p.ball;
+    let j = 0;
+    while (j + 3 < flat.length && flat[j] < -1e-9) j += 4;
+    const t0 = Math.min(flat[0], p.start);
+    const head = [];
+    const r4 = (x) => Math.round(x * 1e4) / 1e4;
+    for (let k = 0; ; k++) {
+      const t = r4(t0 + 0.01 * k);
+      if (t > -1e-9) break;
+      const b = clip.ballAt(fit, t);
+      head.push(t, r4(sx * b.x), r4(sy * b.y), r4(b.z));
+    }
+    p.ball = head.concat(flat.slice(j));
+    p.toss = clip.tRelease;
+    p.lift = clip.t0 - 0.5 * LEAD;
+    p.clipServe = true;
+  }
+  return replay;
+}
+
+/** The fingers of a hand (and its metacarpals) as the bases give them (Blender's pose basis;
+ *  none: straight). */
+function handFingers(pose, side, bases) {
+  const rig = pose.rig;
+  const put = (n) => {
+    if (!rig.R.has(n)) return;
+    const R = rig.R.get(n);
+    pose.set(n, mul(pose.D.get(rig.P.get(n)), R, bases.get(n) ?? new Quaternion(), inv(R)));
+  };
+  for (let m = 1; m <= 4; m++) put(`metacarpal${m}.${side}`);
+  for (let f = 1; f <= 5; f++) for (let j = 1; j <= 3; j++) put(`finger${f}-${j}.${side}`);
+}
+
+/** The rig as the clip has it at serve time t, moved by fit: the free hand as much higher as
+ *  fit.liftL has it, the racket hand as liftR does (per frame of the clip; none: as the clip
+ *  has it), the eyes on `look` (none: as the head looks). With the racket in the hand
+ *  (pose.racket: its turn and place in the wrist's frame, pose.racketM the same as a matrix). */
+export function posedClip(rig, clip, fit, t, liftR = null, look = null) {
+  const s = clip.sample(t);
+  const pose = new Pose(rig);
+  const Dt = fit.rot(s.Dt);
+  solveTrunk(pose, fit.point(s.pel), fit.rot(s.Dp), Dt, fit.rot(s.Dh));
+  if (look) aimEyes(pose, look);
+  girdle(pose, "R", Dt, s.gir[2], s.gir[3]);
+  girdle(pose, "L", Dt, s.gir[0], s.gir[1]);
+  solveArm(pose, "R", fit.wrist(s.arms.R.W, t).add(V(0, 0, ServeFit.at(liftR, s.x))), fit.rot(s.arms.R.D), fit.dir(s.arms.R.pole));
+  solveArm(pose, "L", fit.point(s.arms.L.W).add(V(0, 0, ServeFit.at(fit.liftL, s.x))), fit.rot(s.arms.L.D), fit.dir(s.arms.L.pole));
+  handFingers(pose, "L", s.fingers);
+  handFingers(pose, "R", s.fingers);
+  for (const side of ["L", "R"]) {
+    const f = s.feet[side];
+    solveLeg(pose, side, fit.point(f.b, false), fit.heading(f.h), f.lift, fit.dir(f.pole));
+  }
+  pose.racket = s.racket;
+  pose.racketM = new Matrix4().compose(s.racket[1], s.racket[0], V(1, 1, 1));
+  pose.x = s.x;
+  return pose;
+}
+
+/** The clip's own poses (unmoved) at its checked frames against Blender's, as the largest turn of
+ *  any bone (deg) and move of the root (m): the solvers here pose the rig as anim.py does. */
+export function checkClip(rig) {
+  const clip = rig.clip;
+  const fit = new ServeFit(clip.contact, clip.contact, 0, 0, 0);
+  let turn = 0,
+    move = 0,
+    worst = null;
+  for (const [k, c] of Object.entries(clip.check)) {
+    const pose = posedClip(rig, clip, fit, clip.frameTime(Number(k)));
+    for (const [n, a] of Object.entries(c.D)) {
+      if (n.startsWith("eye") || !pose.D.has(n)) continue;
+      const d = 2 * Math.acos(clamp(Math.abs(pose.D.get(n).dot(new Quaternion(a[1], a[2], a[3], a[0]))), 0, 1)) / DEG;
+      if (d > turn) [turn, worst] = [d, `${n} at frame ${k}`];
+    }
+    move = Math.max(move, pose.head("root").distanceTo(vec(c.root)));
+  }
+  return { turn, move, worst };
+}
+
 // ----------------------------------------------------------------------------- one player
 /** One player's body through a point: plan() once, then poseAt(t). */
 export class Body {
@@ -1204,6 +1525,17 @@ export class Body {
     this.strokes = this.readStrokes(point);
     // when the opponent meets the ball: the split steps are timed to it
     this.opp = point.strokes.filter((s) => s.by !== i && s.at != null).map((s) => s.t);
+    // a serve the clip plays (its toss the clip's, adaptServes): the clip to just after the contact,
+    // handing over to the planned motion then, which has the body from CLIP_LAST after it (or a
+    // little before the opponent's return), its feet the clip's at the contact until they move
+    this.clip = null;
+    const s0 = this.strokes[0];
+    if (rig.clip && point.clipServe && s0?.serve && !s0.miss && s0.T.tech === rig.clip.tech) {
+      const back = Math.min(...this.opp.filter((to) => to > 0.05), Infinity);
+      const tB = clamp(back - CLIP_BEFORE_BACK, 0.2, Math.min(CLIP_LAST, rig.clip.tEnd));
+      s0.tf = tB;
+      this.clip = { clip: rig.clip, fit: clipFit(rig.clip, s0.P, s0.out), st: s0, tA: Math.max(0.03, tB - HANDOVER), tB, lift: null };
+    }
   }
 
   /** The hall's frame from the player's own: a mirror for a left-hander, half a turn for the far end. */
@@ -1508,7 +1840,8 @@ export class Body {
     S.forEach((st, k) => {
       const prevF = k ? S[k - 1].tf : -1e9;
       if (st.b0 - prevF > 0.25) this.readyKeys(st.b0, st.serve ? "serve" : "ready");
-      this.strokeKeys(st);
+      if (st === this.clip?.st) this.readyKeys(st.tf);
+      else this.strokeKeys(st);
       const nxt = k + 1 < S.length ? S[k + 1].b0 : 1e9;
       const tr = st.tf + 0.3;
       if (nxt - tr > 0.1) this.readyKeys(tr);
@@ -1621,7 +1954,8 @@ export class Body {
       const B = stanceFeet(this.comAt(t), yaw, half);
       return Object.assign(B, { yaw, half });
     };
-    const keys = [{ by: t0, late: t0, free: serve ? serve.tf - 0.05 : t0, B: serve ? serve.feet : ready(t0, READY.stance, 0.33) }];
+    const free = serve === this.clip?.st ? this.clip.tA + 0.02 : serve ? serve.tf - 0.05 : t0;
+    const keys = [{ by: t0, late: t0, free, B: serve ? serve.feet : ready(t0, READY.stance, 0.33) }];
     const evs = [];
     for (const to of this.opp)
       if (to >= this.start && to <= this.end && !S.some((st) => Math.abs(st.tc - to) < 0.3)) evs.push({ t: to, st: null });
@@ -2007,6 +2341,7 @@ export class Body {
 
   planFeet() {
     for (const st of this.strokes) st.feet = Object.assign(stanceFeet(this.comAt(st.tc), st.stance[0], st.stance[1]), { yaw: st.stance[0], half: st.stance[1] });
+    if (this.clip) this.clip.st.feet = this.clipFeet(this.clip.tA);
     const keys = this.footKeys();
     const steps = (this.steps = this.planMoves(keys));
     const busy = (a, b) => ["L", "R"].some((s) => steps[s].some((st) => st.t0 < b && st.t0 + st.dur > a));
@@ -2029,7 +2364,7 @@ export class Body {
     // its centre of mass where the balance has it at contact, and the balance planned again
     for (let round = 0; round < 2; round++) {
       const again = [];
-      for (const st of this.strokes) if (this.balanceOff(st) > 0.01) again.push([st, this.balanceAt(st.tc)]);
+      for (const st of this.strokes) if (st !== this.clip?.st && this.balanceOff(st) > 0.01) again.push([st, this.balanceAt(st.tc)]);
       if (!again.length) break;
       for (const [st, got] of again) this.place(st, got);
       this.trunkKeys();
@@ -2038,7 +2373,7 @@ export class Body {
     }
     // and then those the balance still has elsewhere held there at contact, where the arm is
     // planned to meet the ball from: the player reaching, off balance a moment
-    for (const st of this.strokes) st.hold = this.balanceOff(st) > HOLD_OFF;
+    for (const st of this.strokes) st.hold = st !== this.clip?.st && this.balanceOff(st) > HOLD_OFF;
     this.px = null;
     this.planBalance(false, true);
     this.fixHips();
@@ -2203,7 +2538,21 @@ export class Body {
     };
     const at = (t) => Math.round((t - g.t0) / dt);
     for (let i = 0; i < n && g.ts[i] < this.start; i++) wt[i] = 1 / 0.01 ** 2;
+    // (a serve the clip plays: the centre of mass where the clip has it until it hands over;
+    // nothing else asked of it there, where the clip is what is shown, so that it hands
+    // over going where the clip goes and as fast: but from the frame it hands over at, on the way
+    // from it as the feet let it be)
+    const shown = this.clip ? this.clip.tA - dt + 1e-6 : -Infinity;
+    if (this.clip) {
+      const c = this.clip;
+      for (let i = 0; i < n && g.ts[i] <= c.tA + 1e-6; i++) {
+        const cc = this.clipCom(g.ts[i]);
+        wt[i] = Math.max(wt[i], 1 / 0.0005 ** 2);
+        aim[i] = new Vector2(cc.x, cc.y);
+      }
+    }
     for (const st of this.strokes) {
+      if (st === this.clip?.st) continue;
       pin(at(st.tb - 0.03), 0.02);
       pin(at(st.tf), 0.025);
       const i0 = Math.floor((st.tc - g.t0) / dt);
@@ -2234,12 +2583,13 @@ export class Body {
     const held = new Set();
     if (fromPoses || hold)
       for (const st of this.strokes) {
+        if (st === this.clip?.st) continue; // (the clip's own swing, past by the time it hands over)
         const i0 = Math.floor((st.tc - g.t0) / dt);
         if (st.hold) for (let i = i0 - 5; i <= i0 + 6; i++) held.add(i);
         else if (fromPoses) held.add(i0).add(i0 + 1);
       }
     for (let i = 1; i + 1 < n; i++) {
-      if (held.has(i)) continue;
+      if (held.has(i) || g.ts[i] <= shown) continue;
       if (soles[i]) {
         const P = soles[i];
         const cx = P.reduce((a, q) => a + q[0], 0) / P.length,
@@ -2255,7 +2605,7 @@ export class Body {
     // hip joint's offset)
     const reach = [];
     for (let i = 0; i < n; i++)
-      for (const R of legs[i]) {
+      for (const R of g.ts[i] <= shown ? [] : legs[i]) {
         const cx = R.ax - R.hx + (O[i].x + A[i].x) / K_PEL,
           cy = R.ay - R.hy + (O[i].y + A[i].y) / K_PEL;
         reach.push({ i, cx, cy, r: R.r, z: [aim[i].x / K_PEL, aim[i].y / K_PEL], u: [0, 0] });
@@ -2268,6 +2618,7 @@ export class Body {
     });
     const clear = [];
     for (let i = 0; i < n; i++) {
+      if (g.ts[i] <= shown) continue;
       const ox = (O[i].x + A[i].x) / K_PEL,
         oy = (O[i].y + A[i].y) / K_PEL;
       if (hipsInTable(new Vector2(aim[i].x / K_PEL - ox, aim[i].y / K_PEL - oy))[0] <= -0.25) continue;
@@ -2366,7 +2717,7 @@ export class Body {
   }
 
   /** The hips come down when a leg would not reach its foot on the floor (not for a foot rolling
-   *  onto its toes to step, on its way, or just down on its heel). Again once the balance is
+   *  onto its toes to step, on its way, or just down on its heel, nor in a serve's clip). Again once the balance is
    *  planned from the whole pose: then kept as they were around each contact, where the arm was
    *  planned from them. */
   fixHips(again = false) {
@@ -2374,6 +2725,8 @@ export class Body {
     const before = this.zfix;
     this.zfix = null;
     const corr = g.ts.map((t, i) => {
+      // (none while a serve's clip is what is shown: its own legs reach its own feet)
+      if (this.clip && t <= this.clip.tA - g.dt + 1e-6) return 0;
       const [pelPos, Dpel] = this.trunk(t);
       let lim = 1e9;
       for (const s of ["L", "R"]) {
@@ -2432,6 +2785,7 @@ export class Body {
     const C = this.C;
     this.report = [];
     for (const st of this.strokes) {
+      if (st === this.clip?.st) continue;
       const { T, R } = st;
       const grip = st.wing === "fh" ? this.rig.gripFh : this.rig.gripBh;
       const tight = st.kind === "loop";
@@ -2585,7 +2939,7 @@ export class Body {
 
   planHold() {
     this.hold = null;
-    if (!this.server || this.toss == null) return;
+    if (!this.server || this.toss == null || this.clip) return;
     // the ball rests still on the open palm until the hand lifts it
     const t = this.lift;
     const ball = this.ballOwn(t);
@@ -2738,7 +3092,7 @@ export class Body {
   /** How far the racket arm is in the table at its deepest (m), and how far that point is from
    *  the shoulder across the floor. */
   armInTable(pose) {
-    const rk = pose.matrix("wrist.R").multiply(this.rig.gripFh);
+    const rk = pose.matrix("wrist.R").multiply(pose.racketM ?? this.rig.gripFh);
     const pts = RIM.map((q) => [q.clone().applyMatrix4(rk), 0.004]);
     pts.push([V(0, 0, 0).applyMatrix4(rk), 0.012], [pose.head("wrist.R"), 0.035], [pose.head("lowerarm01.R"), 0.045]);
     pts.push([pose.head("lowerarm01.R").lerp(pose.head("wrist.R"), 0.5), 0.035]);
@@ -2752,8 +3106,186 @@ export class Body {
     return worst;
   }
 
-  // -- the whole body at t
+  // -- the whole body at t: the clip's serve, handing over to the planned motion
   poseAt(t) {
+    const c = this.clip;
+    if (!c || this.planning || t >= c.tB) return this.plannedPose(t);
+    const pc = posedClip(this.rig, c.clip, c.fit, t, c.lift, this.ballOwn(t));
+    return t <= c.tA ? pc : this.blendPoses(pc, this.plannedPose(t), smooth((t - c.tA) / (c.tB - c.tA)), t);
+  }
+
+  /** A foot as the body shows it at t ([place, its height over the floor in z], heading, heel; as
+   *  footAt): the clip's in its serve, the planned one soon after it hands over (where the clip has
+   *  it then: planFeet). */
+  footShown(s, t) {
+    const c = this.clip;
+    const planned = this.footAt(s, t);
+    if (!c || t >= c.tB) return planned;
+    const f = c.clip.sample(t).feet[s];
+    const b = c.fit.point(f.b, false);
+    const shown = [V(b.x, b.y, b.z - this.rig.sole), c.fit.heading(f.h), f.lift];
+    if (t <= c.tA) return shown;
+    const w = smooth((t - c.tA) / CLIP_FEET);
+    return [shown[0].lerp(planned[0], w), shown[1] + (planned[1] - shown[1]) * w, shown[2] + (planned[2] - shown[2]) * w];
+  }
+
+  /** The centre of mass of the clip's body at t (kept, by t). */
+  clipCom(t) {
+    const c = this.clip;
+    c.coms ??= new Map();
+    const key = Math.round(t * 1e4);
+    if (!c.coms.has(key)) c.coms.set(key, centreOfMass(posedClip(this.rig, c.clip, c.fit, t, c.lift)));
+    return c.coms.get(key);
+  }
+
+  /** The feet of the clip at t, as a stance (stanceFeet). */
+  clipFeet(t) {
+    const { clip, fit } = this.clip;
+    const s = clip.sample(t);
+    const out = {};
+    for (const side of ["L", "R"]) {
+      const b = fit.point(s.feet[side].b, false);
+      out[side] = { p: new Vector2(b.x, b.y), h: fit.heading(s.feet[side].h) };
+    }
+    const yaw = 0.5 * (out.L.h + out.R.h - 6.0);
+    const r = yaw * DEG;
+    out.c = out.L.p.clone().add(out.R.p).multiplyScalar(0.5).addScaledVector(new Vector2(Math.sin(r), Math.cos(r)), -0.05);
+    return Object.assign(out, { yaw, half: 0.5 * out.L.p.distanceTo(out.R.p) });
+  }
+
+  /** a and b (the clip's and the planned pose at t) blended, b by w: each bone turned between
+   *  them, the hips between their places, the legs solved to the feet shown (footShown), each arm
+   *  between theirs by where its hand is (blendArm), the eyes on the ball, the racket in the hand
+   *  between its places. */
+  blendPoses(a, b, w, t) {
+    const c = this.clip;
+    // the clip's body carried over the floor where the planned one's centre of mass goes, which
+    // the clip's hands over to going its way (planBalance; after the contact the clip's own is the
+    // capture's recovery, its feet sliding): the two bodies between theirs keep it there
+    c.d0 ??= centreOfMass(this.plannedPose(c.tA)).sub(this.clipCom(c.tA));
+    const ca = centreOfMass(a),
+      cb = centreOfMass(b);
+    const S = V(cb.x - ca.x - (1 - w) * c.d0.x, cb.y - ca.y - (1 - w) * c.d0.y, 0);
+    const pose = new Pose(this.rig);
+    for (const n of this.rig.order) {
+      if (!a.D.has(n)) continue;
+      const q = slerpQ(a.D.get(n), b.D.get(n), w);
+      if (this.rig.P.get(n)) pose.set(n, q);
+      else {
+        pose.H.set(n, a.H.get(n).clone().add(S).lerp(b.H.get(n), w));
+        pose.D.set(n, q.normalize());
+      }
+    }
+    const s = c.clip.sample(t);
+    const wf = smooth((t - c.tA) / CLIP_FEET);
+    for (const side of ["L", "R"]) {
+      const [p, hd, heel] = this.footShown(side, t);
+      const hp = this.footAt(side, t)[1];
+      const pole = c.fit.dir(s.feet[side].pole).lerp(V(Math.sin((hp - 11) * DEG), Math.cos((hp - 11) * DEG), 0), wf).normalize();
+      unsetBelow(pose, `upperleg01.${side}`);
+      solveLeg(pose, side, V(p.x, p.y, this.rig.sole + p.z), hd, heel, pole);
+    }
+    const lifted = (k) => (c[k] ? c.gridB.at(c[k], t) : 0);
+    this.blendArm(pose, a, b, w, "L", lifted("liftB"));
+    this.blendArm(pose, a, b, w, "R", lifted("liftBR"));
+    aimEyes(pose, this.ballOwn(t));
+    const [qa, pa] = a.racket ?? this.rig.gripQP,
+      [qb, pb] = b.racket ?? this.rig.gripQP;
+    pose.racket = [slerpQ(qa, qb, w), pa.clone().lerp(pb, w)];
+    pose.racketM = new Matrix4().compose(pose.racket[1], pose.racket[0], V(1, 1, 1));
+    return pose;
+  }
+
+  /** Arm s of a blend of a and b (b by w) between theirs by where the hand is from the shoulder
+   *  and how it turns, not by its joints' turns (which swing it through what lies between), `lift`
+   *  higher; its fingers between theirs. */
+  blendArm(pose, a, b, w, s, lift = 0) {
+    const rel = (p) => p.head(`wrist.${s}`).sub(p.head(`upperarm01.${s}`));
+    const W = rel(a).lerp(rel(b), w).add(pose.head(`upperarm01.${s}`));
+    W.z += lift;
+    const bases = new Map();
+    for (const n of this.rig.below(`wrist.${s}`)) if (a.D.has(n)) bases.set(n, slerpQ(a.basis(n)[0], b.basis(n)[0], w));
+    const pole = armPole(a, s).lerp(armPole(b, s), w).normalize();
+    unsetBelow(pose, `upperarm01.${s}`);
+    solveArm(pose, s, W, slerpQ(a.D.get(`wrist.${s}`), b.D.get(`wrist.${s}`), w), pole);
+    handFingers(pose, s, bases);
+  }
+
+  /** The racket arm of the clip's serve out of the table: how much higher the hand goes at each
+   *  moment, begun ahead of where it is wanted and eased (as the free hand's, planFreeHand), none
+   *  at the contact (behind the end line, where the racket is at the ball). */
+  planClip() {
+    const c = this.clip;
+    const clip = c.clip;
+    c.lift = null;
+    const kB = Math.min(clip.n - 1, Math.ceil((c.tB - clip.t0) / clip.dt) + 1);
+    const need = [];
+    for (let k = 0; k < clip.n; k++) {
+      let lift = 0;
+      if (k <= kB) {
+        const t = clip.frameTime(k);
+        const pose = posedClip(this.rig, clip, c.fit, t);
+        const s = clip.sample(t);
+        const W = c.fit.wrist(s.arms.R.W, t),
+          D = c.fit.rot(s.arms.R.D),
+          pole = c.fit.dir(s.arms.R.pole);
+        const inAt = (l) => {
+          unsetBelow(pose, "upperarm01.R");
+          solveArm(pose, "R", W.clone().add(V(0, 0, l)), D, pole);
+          return this.armInTable(pose)[0] > 0.001;
+        };
+        if (this.armInTable(pose)[0] > 0.001) {
+          // as little higher as takes it out (found by halving)
+          let lo = 0,
+            hi = 0.05;
+          while (inAt(hi) && hi < 0.6) [lo, hi] = [hi, 2 * hi];
+          for (let i = 0; i < 8; i++) {
+            const m = 0.5 * (lo + hi);
+            if (inAt(m)) lo = m;
+            else hi = m;
+          }
+          lift = hi + 0.006;
+        }
+      }
+      need.push(lift);
+    }
+    // (none at the contact, behind the end line, where the racket is at the ball)
+    if (need.some((x) => x > 0)) c.lift = easedUp(need, 12, 3).map((x, k) => x * smooth((Math.abs(clip.t0 + k * clip.dt) - 0.006) / 0.03));
+    // both hands handed over out of the table too (the racket arm's first, the free one's in the
+    // racket arm's way)
+    c.liftB = c.liftBR = null;
+    const g = (c.gridB = new Grid(c.tA, c.tB, 1 / 60));
+    const handed = (key, s, inTable) => {
+      const need = g.ts.map((t) => {
+        const a = posedClip(this.rig, clip, c.fit, t, c.lift),
+          b = this.plannedPose(t);
+        const w = smooth((t - c.tA) / (c.tB - c.tA));
+        const pose = this.blendPoses(a, b, w, t);
+        const inAt = (l) => {
+          this.blendArm(pose, a, b, w, s, l);
+          return inTable(pose) > 0.001;
+        };
+        if (inTable(pose) <= 0.001) return 0;
+        let lo = 0,
+          hi = 0.05;
+        while (inAt(hi) && hi < 0.6) [lo, hi] = [hi, 2 * hi];
+        for (let i = 0; i < 8; i++) {
+          const m = 0.5 * (lo + hi);
+          if (inAt(m)) lo = m;
+          else hi = m;
+        }
+        return hi + 0.006;
+      });
+      // (none as it hands over, where the clip's own is; none at its end, where the planned
+      // arm keeps itself out)
+      if (need.some((x) => x > 0)) c[key] = easedUp(need, 6, 2).map((x, i) => x * smooth((g.ts[i] - c.tA) / 0.06) * smooth((c.tB - g.ts[i]) / 0.06));
+    };
+    handed("liftBR", "R", (pose) => this.armInTable(pose)[0]);
+    handed("liftB", "L", freeArmIn);
+  }
+
+  /** The body at t as the planner has it (with the racket in the rally grip, the fingers round it). */
+  plannedPose(t) {
     const [pose, Dtho, Dyaw] = this.upper(t);
     const X = ARM7.map((n) => this.C.at(n, t));
     armPose(pose, Dyaw, X, this.rig.gripFh);
@@ -2774,10 +3306,12 @@ export class Body {
       const knee = V(Math.sin((hd - 11) * DEG), Math.cos((hd - 11) * DEG), 0);
       solveLeg(pose, s, V(p.x, p.y, this.rig.sole + p.z), hd, heel, knee);
     }
+    handFingers(pose, "R", this.rig.fingers);
     return pose;
   }
 
   plan() {
+    this.planning = true;
     this.zfix = null;
     this.px = null;
     this.planTrunk();
@@ -2791,6 +3325,8 @@ export class Body {
     this.planBalance(true);
     this.fixHips(true);
     this.planBalance(true);
+    this.planning = false;
+    if (this.clip) this.planClip();
     return this;
   }
 
@@ -2799,6 +3335,11 @@ export class Body {
   contactErrors() {
     return this.strokes.map((st) => {
       const pose = this.poseAt(st.tc);
+      if (st === this.clip?.st) {
+        const rk = pose.matrix("wrist.R").multiply(pose.racketM);
+        const err = this.clip.clip.hit.clone().applyMatrix4(rk).distanceTo(st.P);
+        return { n: st.n, kind: st.kind, wing: st.wing, tech: st.T.tech, err, atTip: 0, face: ang(col(rk, 2), st.face), clip: true };
+      }
       const grip = st.wing === "fh" ? this.rig.gripFh : this.rig.gripBh;
       const rk = pose.matrix("wrist.R").multiply(grip);
       return {

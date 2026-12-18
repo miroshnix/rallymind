@@ -6,16 +6,23 @@
 //      {type: "point", id, k, point}                  plan this point of match `id`
 // out: {type: "baked", id, k, bakes: [b0, b1], errors, ms}
 //      {type: "failed", id, k, error}
-// where b = {names, start, fps, n, stride, data: Float32Array} (its buffer transferred).
-import { Rig, Body, BallTrack } from "./motion.js";
+// where b = {names, start, fps, n, stride, racket, data: Float32Array} (its buffer transferred);
+// each frame ends with the racket in the right hand: its turn (x y z w) and place in the wrist's
+// frame, from `racket` on (the serve's clip moves it in the fingers).
+import { Rig, Body, BallTrack, attachClip } from "./motion.js";
 
 const FPS = 120;
 let rig = null;
 const players = new Map(); // match id -> players
 
-const ready = fetch(new URL("../assets/rig.json", import.meta.url))
-  .then((r) => r.json())
-  .then((j) => (rig = new Rig(j)));
+const load = (name) => fetch(new URL(`../assets/${name}`, import.meta.url)).then((r) => r.json());
+const ready = load("rig.json").then(async (j) => {
+  rig = new Rig(j);
+  // the pendulum serve's clip (without it, those serves are planned as the others)
+  await load("serve_pendulum.json")
+    .then((c) => attachClip(rig, c))
+    .catch((e) => console.error("serve clip:", e));
+});
 
 self.onmessage = async (e) => {
   const m = e.data;
@@ -49,7 +56,8 @@ function bake(body, start, end) {
   const n = Math.max(2, Math.ceil((end - start) * FPS) + 2);
   const first = body.poseAt(start);
   const names = rig.order.filter((b) => first.D.has(b));
-  const stride = names.length * 4 + 3;
+  const racket = names.length * 4 + 3;
+  const stride = racket + 7;
   const data = new Float32Array(n * stride);
   for (let f = 0; f < n; f++) {
     const pose = f === 0 ? first : body.poseAt(start + f / FPS);
@@ -68,6 +76,15 @@ function bake(body, start, end) {
       data[o++] = loc.y;
       data[o++] = loc.z;
     }
+    const [q, p] = pose.racket ?? rig.gripQP;
+    o = f * stride + racket;
+    data[o++] = q.x;
+    data[o++] = q.y;
+    data[o++] = q.z;
+    data[o++] = q.w;
+    data[o++] = p.x;
+    data[o++] = p.y;
+    data[o++] = p.z;
   }
-  return { names, start, fps: FPS, n, stride, data };
+  return { names, start, fps: FPS, n, stride, racket, data };
 }

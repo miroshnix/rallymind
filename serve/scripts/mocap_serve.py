@@ -24,6 +24,8 @@
 #             palm the camera sees
 #   fit_free_hand  fits the free hand's turn to Vision's points of it into
 #             video/real/fan_backspin/work/free_hand.json (any mode does it when that file is missing)
+#   export_web  the serve for the browser simulator: every video frame's solver inputs, fingers,
+#             racket and ball into simulator/viewer/app/assets/serve_pendulum.json
 import bpy, os, sys, json, math, time
 SERVE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SERVE_KIND = "mocap"
@@ -1394,3 +1396,99 @@ if MODE == "views":
             render_frames(os.path.join(PREV, "%s_%s" % (part, name)), view_camera(name, (640, 480)), 1, n, (640, 480))
     safe_save()
     print("views: %d + %d frames, %.1f s" % (n_rt, n_sl, time.time() - T_RUN))
+
+if MODE == "export_web":
+    # the serve for the browser simulator (simulator/viewer/app/assets/serve_pendulum.json): every
+    # video frame, what the solvers pose the rig from (the trunk's turns and the pelvis, the girdles,
+    # each wrist's place and turn with its elbow's pole, each foot's ball, heading and lift with its
+    # knee's pole), both hands' fingers, the racket in the wrist's frame and the ball, so that the
+    # browser's solvers (motion.js, anim.py's port) pose the same rig, moved to where the simulation
+    # meets the ball. Some frames' poses come along for checking that they do.
+    ASSETS = os.path.join(os.path.dirname(SERVE), "simulator", "viewer", "app", "assets")
+    RJ = json.load(open(os.path.join(ASSETS, "rig.json")))
+    def turned(a, b):
+        d = a.rotation_difference(b).angle
+        return math.degrees(min(d, 2 * math.pi - d))
+    worst = max(turned(Matrix([b["m"][i * 4:i * 4 + 4] for i in range(4)]).to_quaternion(), rest.R[b["name"]]) for b in RJ["bones"])
+    off = max((Vector([b["m"][3], b["m"][7], b["m"][11]]) - rest.H[b["name"]]).length for b in RJ["bones"])
+    print("rest pose against the browser's rig.json: bones turned %.4f deg, moved %.5f m at the most" % (worst, off))
+    rig = rest.rig
+
+    def r4(v, n=5):
+        return [round(x, n) for x in v]
+
+    def qw(q):
+        return r4((q.w, q.x, q.y, q.z))
+
+    racket = bpy.data.objects["Racket"]
+    sweet_local = Vector(RJ["sweet"])
+    F = {k: [] for k in ("pel", "Dp", "Dt", "Dh", "gir", "wristR", "handR", "poleR", "wristL", "handL", "poleL",
+                         "footL", "kneeL", "footR", "kneeR", "racket", "ball", "palm")}
+    FING = {n: [] for n in list(GRIP_FINGERS) + list(RELAXED_FINGERS_L)}
+    CHECK = {}
+    check_at = (0, 15, 30, 60, 100, 128, 136, 137, 150, 170, 188, 200, NV - 1)
+    miss = []
+    for k in range(NV):
+        pose, ball, rep = solve_video(k)
+        u = rep["u"]
+        F["pel"].append(r4(u["pel"]))
+        F["Dp"].append(qw(u["Dp"]))
+        F["Dt"].append(qw(u["Dt"]))
+        F["Dh"].append(qw(u["Dh"]))
+        F["gir"].append(r4([math.degrees(g) for g in u["gir"]], 3))
+        for s in "RL":
+            F["wrist" + s].append(r4(u["wrist_" + s]))
+            F["hand" + s].append(qw(pose.D["wrist." + s]))
+            F["pole" + s].append(r4(u["pole_arm_" + s]))
+            miss.append((pose.head("wrist." + s) - u["wrist_" + s]).length)
+        for s in "LR":
+            ft = at(FEET[s], k)
+            D_foot = Quaternion((0, 0, 1), -math.radians(ft["heading"] - rest.heading[s])) @ Quaternion((1, 0, 0), -math.radians(ft["lift"]))
+            bp = u["ankle_" + s] - D_foot @ (rest.H["foot." + s] - rest.ball[s])
+            bp.z = max(bp.z, SOLE)
+            F["foot" + s].append(r4(list(bp) + [ft["heading"], ft["lift"]], 4))
+            F["knee" + s].append(r4(u["pole_leg_" + s]))
+        for n, q in hand_fingers(k).items():
+            FING[n].append(qw(q))
+        F["ball"].append(r4(ball))
+        # the ball on the palm, in the free wrist's frame, until the release
+        F["palm"].append(r4(pose.D["wrist.L"].inverted() @ (ball - pose.head("wrist.L"))) if k <= K_REL else None)
+        if k in check_at:
+            CHECK[str(k)] = dict(root=r4(pose.H["root"]), D={n: qw(q) for n, q in pose.D.items()})
+    # the racket in the wrist's frame: the grip as the frame has it, the rig at rest (the racket
+    # follows the wrist rigidly, so its place in the wrist's frame is the same in every pose)
+    for pb in rig.pose.bones:
+        pb.rotation_quaternion, pb.location = Quaternion(), Vector()
+    for k in range(NV):
+        set_grip(*grip_of(k))
+        G = rest.M["wrist.R"].inverted() @ racket_frame()
+        loc, q, _ = G.decompose()
+        F["racket"].append(qw(q) + r4(loc))
+    G_rally = Matrix([RJ["grip_fh"][i * 4:i * 4 + 4] for i in range(4)])
+    G_end = rest.M["wrist.R"].inverted() @ racket_frame()
+    print("the racket after the regrip against the browser's rally grip: %.3f deg, %.2f mm; its scale %s"
+          % (turned(G_end.to_quaternion(), G_rally.to_quaternion()), 1000 * (G_end.translation - G_rally.translation).length,
+             tuple(round(x, 5) for x in G_end.to_scale())))
+    # at contact: the ball and the sweet spot
+    pc, bc, _ = solve_video(KC)
+    set_grip(*grip_of(KC))
+    Gc = rest.M["wrist.R"].inverted() @ racket_frame()
+    Mw = Matrix.Translation(pc.head("wrist.R")) @ (pc.D["wrist.R"] @ rest.R["wrist.R"]).to_matrix().to_4x4()
+    ss = Mw @ Gc @ sweet_local
+    face = (Mw @ Gc).to_3x3().normalized() @ Vector((0, 0, 1))
+    hit = (Mw @ Gc).inverted() @ bc                 # the ball's centre at contact in the racket's frame
+    out = dict(
+        note=("Fan Zhendong's pendulum backspin serve (youtube VyIjroz-kPM), the solvers' inputs every video frame "
+              "in the player's own frame (a right-hander at the near end facing +y, the table's centre on the floor "
+              "at the origin), as serve/scripts/mocap_serve.py solve_video poses the rig: quaternions w, x, y, z; "
+              "girdles in degrees (elevation and protraction, left then right); feet: the ball of the foot, heading and "
+              "lift (deg); racket: its turn and place in the right wrist's frame; palm: the ball in the left wrist's "
+              "frame until the release; time 0 is the contact"),
+        dt=DT, t0=t_of(0), n=NV, t_release=t_of(K_REL), t_regrip=[t_of(R_FROM), t_of(R_TO)],
+        contact=r4(bc), sweet=r4(ss), face=r4(face.normalized()), hit=r4(hit), v_out=r4(B3["v_out"]), v_release=r4(B3["v_release"]),
+        frames=F, fingers=FING, check=CHECK)
+    path = os.path.join(ASSETS, "serve_pendulum.json")
+    with open(path, "w") as fh:
+        json.dump(out, fh, separators=(",", ":"))
+    print("wrote %s, %d KB; the wrists %.1f mm off their places at the most; at contact the sweet spot %.1f mm from the ball"
+          % (path, os.path.getsize(path) // 1024, 1000 * max(miss), 1000 * (ss - bc).length))

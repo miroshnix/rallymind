@@ -25,7 +25,7 @@ Simulator (run from `simulator/`):
 ```bash
 cargo build --release && cargo test --release
 ./target/release/ttsim serve --port 8765          # the browser simulator on 127.0.0.1
-node viewer/check.mjs REPLAY.json [1-20]          # checks the motion of a replay without a browser
+node viewer/check.mjs REPLAY.json [1-20]          # checks the motion of a replay without a browser (NO_CLIP=1: serves as before the clip)
 cargo run --release --example calib               # calibration against elite statistics
 ```
 
@@ -40,7 +40,12 @@ Serve (run from `serve/`; needs Blender 5.3 and ffmpeg):
   - `scripts/mocap_preview.sh` renders the four-camera preview;
   - then `scripts/mocap_compare.sh` builds the video/overlay/model comparison. It needs the preview's `events.json` for its sound.
 - The shell is zsh, where an unmatched glob fails and `$var` is not word-split. Use `bash -c` for such loops.
+- `mocap_serve.py -- export_web` (with a `SERVE_TAG`) writes the serve for the browser, `simulator/viewer/app/assets/serve_pendulum.json`, after checking the rig's rest pose and the play grip against `rig.json`.
+
+## The serve in the browser
+
+The browser plays every pendulum serve from that clip (`viewer/app/js/serveclip.js`, `clipFit`, `adaptServes` and `Body.planClip`/`blendPoses` in `motion.js`); the other techniques are still planned from key poses. The simulation decides only where and when the ball is met: the clip is turned about its contact and moved there, the ball tossed as the clip tosses it, a left-hander's mirrored. From 0.03 s after the contact it hands the body to the planned motion over up to 0.3 s; until then the balance plan follows the clip's centre of mass (`planBalance`) and the hips are not lowered for the planned feet (`fixHips`). The fit keeps the trunk and the thighs out of the table and the racket wrist within 94% of the arm's reach; a change to it is checked on every pendulum serve of a few replays, and `node viewer/check.mjs` prints the clip's own lines (posed as in Blender, faults in the clip and in the handover, serves from the clip).
 
 ## Status
 
-After the user approves the serve clips, the serve goes into the browser simulator, mirrored for left-handers. There is no separate final render.
+The serve is in the browser simulator. An open question for the user: the simulation meets pendulum serves about 32 cm further in from the side line than Fan does (x ≈ −0.32 against −0.64); moving it changes match results, so ask before touching the Rust serve positions. There is no separate final render.

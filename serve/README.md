@@ -104,6 +104,12 @@ cd ~/git/rallymind/serve && /Applications/Blender.app/Contents/MacOS/Blender -b 
 cd ~/git/rallymind/serve && /Applications/Blender.app/Contents/MacOS/Blender -b ~/Documents/TableTennisTopspin/TableTennisTopspin.blend --python-exit-code 1 --python scripts/mocap_serve.py -- final_sheet 0.3,0.5,0.6,0.7,0.8,1.0,1.2,1.34,1.5,1.8
 ```
 
+Подача для симулятора в браузере (Blender, около минуты) — `simulator/viewer/app/assets/serve_pendulum.json`, 0,36 МБ: на каждый кадр видео таз, повороты таза, груди и головы, плечевой пояс, кисти и куда сгибаются локти, стопы и колени, пальцы обеих кистей, ракетка в кисти (щипок, перехват и хват розыгрыша), мяч на ладони до подброса, всё в осях браузера. Скрипт сначала сверяет позу покоя модели со скелетом браузера (`rig.json`) и хват после перехвата с хватом розыгрыша (оба должны совпасть до сотых долей градуса и миллиметра) и кладёт в файл позы 13 кадров целиком, по которым браузер проверяет, что ставит фигуру так же (`node viewer/check.mjs` печатает это первой строкой):
+
+```bash
+cd ~/git/rallymind/serve && SERVE_TAG=_web /Applications/Blender.app/Contents/MacOS/Blender -b ~/Documents/TableTennisTopspin/TableTennisTopspin.blend --python-exit-code 1 --python scripts/mocap_serve.py -- export_web
+```
+
 Подгонку тела проверяет `fit_report.py` (без Blender):
 
 ```bash

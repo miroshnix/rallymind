@@ -41,6 +41,7 @@ const lin = (r, g, b) => new THREE.Color().setRGB(r, g, b, THREE.LinearSRGBColor
 const rowMajor = (a) => new THREE.Matrix4().fromArray(a).transpose();
 const BALL_R = 0.02;
 const GHOSTS = 10; // spheres drawing the ball's motion blur
+const ONE = new THREE.Vector3(1, 1, 1);
 
 /** The players' shirts: A blue as in the topspin clips, B the red of the Blender replays. */
 const SHIRTS = [lin(0.03, 0.3, 0.95), lin(0.9, 0.0, 0.066)];
@@ -332,7 +333,7 @@ export class View {
       anchor.matrixAutoUpdate = false;
       anchor.add(root);
       this.scene.add(anchor);
-      this.players.push({ root, anchor, bones, rest, cache: null });
+      this.players.push({ root, anchor, bones, rest, cache: null, racket });
     });
   }
 
@@ -650,6 +651,17 @@ export class View {
         const k = 4 * pl.cache.length;
         v.set(d[o0 + k], d[o0 + k + 1], d[o0 + k + 2]).lerp(new THREE.Vector3(d[o1 + k], d[o1 + k + 1], d[o1 + k + 2]), u);
         root.bone.position.copy(root.rest.p).add(v.applyQuaternion(root.rest.q));
+      }
+      // the racket in the hand (it moves in the fingers through the serve's clip)
+      if (b.racket != null) {
+        const k = b.racket;
+        q0.set(d[o0 + k], d[o0 + k + 1], d[o0 + k + 2], d[o0 + k + 3]);
+        q1.set(d[o1 + k], d[o1 + k + 1], d[o1 + k + 2], d[o1 + k + 3]);
+        if (q0.dot(q1) < 0) q1.set(-q1.x, -q1.y, -q1.z, -q1.w);
+        q0.slerp(q1, u);
+        v.set(d[o0 + k + 4], d[o0 + k + 5], d[o0 + k + 6]).lerp(new THREE.Vector3(d[o1 + k + 4], d[o1 + k + 5], d[o1 + k + 6]), u);
+        pl.racket.matrix.compose(v, q0, ONE);
+        pl.racket.matrixWorldNeedsUpdate = true;
       }
     });
     if (this.ballTrack) {

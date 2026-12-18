@@ -3,6 +3,7 @@
 // `ttsim serve`, and watch every point of the match in 3D.
 import { View } from "./view3d.js";
 import { Sound } from "./sound.js";
+import { Rig, attachClip, adaptServes } from "./motion.js";
 
 const $ = (s, root = document) => root.querySelector(s);
 const num = (v, d = 0) => Number(v).toLocaleString("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -31,6 +32,19 @@ function h(tag, attrs = {}, ...kids) {
   for (const k of kids.flat(Infinity)) if (k != null && k !== false) e.append(k);
   return e;
 }
+
+// the pendulum serve's clip, which tosses those serves' balls as it does (adaptServes; without it
+// they are tossed as the simulation tosses them, and planned as the other serves)
+const clipRig = Promise.all(["assets/rig.json", "assets/serve_pendulum.json"].map((u) => fetch(u).then((r) => r.json())))
+  .then(([j, c]) => {
+    const rig = new Rig(j);
+    attachClip(rig, c);
+    return rig;
+  })
+  .catch((e) => {
+    console.error("serve clip:", e);
+    return null;
+  });
 
 async function api(path, body) {
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined);
@@ -351,6 +365,8 @@ async function playMatch() {
   $("#matchInfo").textContent = "Играю матч…";
   try {
     const m = await api("/api/match", { ...requests(), seed: seedValue(), best_of: +$("#bestOf").value });
+    const rig = await clipRig;
+    if (rig) adaptServes(m.replay, rig);
     const names = m.replay.players.map((p) => p.name);
     $("#matchInfo").replaceChildren(
       h("div", { class: "big" }, `${names[0]} ${m.score[0]}:${m.score[1]} ${names[1]}`),

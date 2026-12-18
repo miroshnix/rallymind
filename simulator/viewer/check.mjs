@@ -18,16 +18,23 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const { Rig, planPoint, PELVIS_Z } = await import(join(here, "app/js/motion.js"));
+const { Rig, planPoint, PELVIS_Z, attachClip, adaptServes, checkClip } = await import(join(here, "app/js/motion.js"));
 const { Vector3 } = await import(join(here, "app/vendor/three/build/three.module.js"));
 const rig = new Rig(JSON.parse(readFileSync(join(here, "app/assets/rig.json"), "utf8")));
+// the pendulum serve's clip, as the page plays it (its poses checked against Blender's first;
+// NO_CLIP=1 plans those serves as before the clip, to compare)
+if (!process.env.NO_CLIP) {
+  attachClip(rig, JSON.parse(readFileSync(join(here, "app/assets/serve_pendulum.json"), "utf8")));
+  const c = checkClip(rig);
+  console.log(`serve clip: posed as in Blender to ${c.turn.toFixed(3)}° (${c.worst}), the hips to ${(1000 * c.move).toFixed(2)} mm`);
+}
 
 const [file, range] = process.argv.slice(2);
 if (!file) {
   console.error("usage: node viewer/check.mjs REPLAY.json [FROM-TO]");
   process.exit(2);
 }
-const data = JSON.parse(readFileSync(file, "utf8"));
+const data = adaptServes(JSON.parse(readFileSync(file, "utf8")), rig);
 const [a, b] = (range ?? `1-${data.points.length}`).split("-").map(Number);
 const ks = [];
 for (let k = a - 1; k < Math.min(b ?? a, data.points.length); k++) ks.push(k);
@@ -78,7 +85,7 @@ for (let k = 0; k < 16; k++) RIM.push(new Vector3(0.0755 * Math.cos((k * Math.PI
 const between = (pose, a, b, u) => pose.head(a).lerp(pose.head(b), u);
 const PARTS = {
   racket: (pose) => {
-    const rk = pose.matrix("wrist.R").multiply(rig.gripFh);
+    const rk = pose.matrix("wrist.R").multiply(pose.racketM ?? rig.gripFh);
     return RIM.map((q) => [q.clone().applyMatrix4(rk), 0.004]).concat([[new Vector3(0, 0, 0).applyMatrix4(rk), 0.012]]);
   },
   "right forearm": (pose) => [0, 0.5, 1].map((u) => [between(pose, "lowerarm01.R", "wrist.R", u), 0.035]),
@@ -215,6 +222,10 @@ let frames = 0,
 const throughWorst = [];
 // the free hand: how often faster than 8 m/s against its shoulder (a jump, not a swing) and at the face
 const freeHand = { fast: 0, fastest: null, face: 0 };
+// the pendulum serves played from the clip: their moments in it and handing over to the planned
+// motion, and the faults there
+const phase = (body, t) => (body.clip ? (t <= body.clip.tA ? "clip" : t < body.clip.tB ? "handover" : null) : null);
+const clipped = { clip: { frames: 0, table: 0, through: 0 }, handover: { frames: 0, table: 0, through: 0 } };
 for (const k of ks) {
   const t0 = performance.now();
   const P = planPoint(rig, data, k);
@@ -268,6 +279,8 @@ for (const k of ks) {
     for (let t = P.start; t < P.end; t += 1 / 60) {
       const pose = body.poseAt(t);
       frames++;
+      const ph = phase(body, t);
+      if (ph) clipped[ph].frames++;
       const hand = pose.head("wrist.L").sub(pose.head("upperarm01.L"));
       if (hand0) {
         const v = hand.distanceTo(hand0) * 60;
@@ -278,7 +291,7 @@ for (const k of ks) {
       if (pose.head("wrist.L").distanceTo(new Vector3(0, 0.02, 0.09).applyQuaternion(pose.D.get("head")).add(pose.head("head"))) < 0.17) freeHand.face++;
       com.push(centreOfMass(pose));
       const down = [];
-      for (const s of ["L", "R"]) if (body.footAt(s, t)[0].z < 0.01) down.push(...sole(pose, s));
+      for (const s of ["L", "R"]) if (body.footShown(s, t)[0].z < 0.01) down.push(...sole(pose, s));
       soles.push(down.length ? hull(down) : null);
       // the feet through each other: the balls of the feet closer than a foot's width
       const [fl] = body.footAt("L", t),
@@ -287,7 +300,8 @@ for (const k of ks) {
       const lt = legsThrough(pose);
       if (lt > 0.01) {
         through++;
-        throughWorst.push({ k, name: body.name, t, d: lt });
+        throughWorst.push({ k, name: body.name, t, d: lt, ph });
+        if (ph) clipped[ph].through++;
       }
       let any = false;
       for (const [part, pts] of Object.entries(PARTS)) {
@@ -295,10 +309,11 @@ for (const k of ks) {
         if (d > 0.005) {
           faults[part]++;
           any = true;
-          worst.push({ k, name: body.name, t, part, d });
+          worst.push({ k, name: body.name, t, part, d, ph });
         }
       }
       if (any) bad++;
+      if (any && ph) clipped[ph].table++;
     }
     // the zero moment point, from the acceleration over ±0.1 s (so the poses' jitter does not count)
     const K = 6,
@@ -315,7 +330,7 @@ for (const k of ks) {
       const d = outside(soles[i], zmp);
       balance.n++;
       [0.05, 0.1, 0.2].forEach((lim, q) => (balance.out[q] += d > lim));
-      if (d > 0.1) balance.worst.push({ k, name: body.name, t: P.start + i * dt, d });
+      if (d > 0.1) balance.worst.push({ k, name: body.name, t: P.start + i * dt, d, ph: phase(body, P.start + i * dt) });
     }
   }
 }
@@ -385,6 +400,23 @@ console.log(
       : "") +
     `; nearer than 17 cm to the middle of the head in ${freeHand.face}`,
 );
+if (clipped.clip.frames) {
+  const top = (list, ph, f) => {
+    const w = list.filter((x) => x.ph === ph).sort((x, y) => y.d - x.d)[0];
+    return w ? `, worst ${f(w)} (point ${w.k + 1}, ${w.name}, ${w.t.toFixed(2)} s)` : "";
+  };
+  for (const ph of ["clip", "handover"]) {
+    const c = clipped[ph];
+    console.log(
+      `the clip's serves, ${ph === "clip" ? "in the clip" : "handing over"}: ${c.frames} frames; into the table ${c.table}` +
+        top(worst, ph, (w) => `${n1(100 * w.d)} cm ${w.part}`) +
+        `; legs through each other ${c.through}` +
+        top(throughWorst, ph, (w) => `${n1(100 * w.d)} cm`) +
+        `; balance` +
+        (top(balance.worst, ph, (w) => `${Math.round(100 * w.d)} cm`) || " within 10 cm"),
+    );
+  }
+}
 const errs = contacts.map((c) => c.err).sort((x, y) => x - y);
 contacts.sort((x, y) => y.err - x.err);
 console.log(
@@ -413,14 +445,16 @@ console.log(
 }
 // the serves by the way they were served
 const techs = new Map();
-for (const c of contacts) if (c.tech) techs.set(c.tech, [...(techs.get(c.tech) ?? []), c.err]);
+for (const c of contacts) if (c.tech) techs.set(c.tech, [...(techs.get(c.tech) ?? []), c]);
 if (techs.size)
   console.log(
-    "serves at contact: " +
+    "serves at contact (median, the worst, how many; played from the clip): " +
       [...techs]
         .map(([t, e]) => {
-          e.sort((x, y) => x - y);
-          return `${t} ${n1(1000 * e[e.length >> 1])} mm (worst ${n1(1000 * e[e.length - 1])}, ${e.length})`;
+          e.sort((x, y) => x.err - y.err);
+          const w = e[e.length - 1],
+            clips = e.filter((c) => c.clip).length;
+          return `${t} ${n1(1000 * e[e.length >> 1].err)} mm (${n1(1000 * w.err)} in point ${w.k + 1}${w.clip ? ", the clip's" : ""}; ${e.length}${clips ? `, ${clips} from the clip` : ""})`;
         })
         .join(", "),
   );
