@@ -18,6 +18,7 @@ use crate::rally::Point;
 use crate::replay;
 use crate::report::{self, jstr};
 use crate::series::{self, Config, Progress};
+use crate::stats::Totals;
 use crate::strokes::{KINDS, Wing};
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
@@ -100,10 +101,7 @@ impl Server {
     }
 
     fn start_series(&self, text: &str) -> Result<String, String> {
-        let j = Json::parse(text)?;
-        let a = player_from(j.get("a"))?;
-        let b = player_from(j.get("b"))?;
-        let cfg = config_from(&j, 1000)?;
+        let (a, b, cfg) = series_from(text)?;
         let job = Arc::new(Job {
             total: cfg.matches,
             progress: Progress::default(),
@@ -118,23 +116,8 @@ impl Server {
         };
         std::thread::spawn(move || {
             let tot = series::run_with(&a, &b, &cfg, None, Some(&job.progress));
-            let meta = report::Meta {
-                a: &a,
-                b: &b,
-                best_of: cfg.best_of,
-                seed: cfg.seed,
-                threads: cfg.threads,
-                seconds: job.started.elapsed().as_secs_f64(),
-            };
-            let out = if tot.matches == 0 {
-                "{\"report\":null,\"text\":\"Серия остановлена до первого матча.\"}".to_string()
-            } else {
-                format!(
-                    "{{\"report\":{},\"text\":{}}}",
-                    report::json(&tot, &meta),
-                    jstr(&report::text(&tot, &meta))
-                )
-            };
+            let seconds = job.started.elapsed().as_secs_f64();
+            let out = series_result(&tot, &a, &b, &cfg, cfg.threads, seconds);
             *job.result.lock().unwrap() = Some(out);
         });
         Ok(format!("{{\"job\":{id},\"total\":{total}}}"))
@@ -553,6 +536,43 @@ fn config_from(j: &Json, matches: usize) -> Result<Config, String> {
         c.tuning.apply(t)?;
     }
     Ok(c)
+}
+
+/// The players and the setup of a series as the page asked for it.
+pub fn series_from(text: &str) -> Result<(Player, Player, Config), String> {
+    let j = Json::parse(text)?;
+    let a = player_from(j.get("a"))?;
+    let b = player_from(j.get("b"))?;
+    let cfg = config_from(&j, 1000)?;
+    Ok((a, b, cfg))
+}
+
+/// A series' report for the page, `{"report": ..., "text": ...}`, from its totals; `threads`
+/// played it in `seconds`.
+pub fn series_result(
+    tot: &Totals,
+    a: &Player,
+    b: &Player,
+    cfg: &Config,
+    threads: usize,
+    seconds: f64,
+) -> String {
+    if tot.matches == 0 {
+        return "{\"report\":null,\"text\":\"Серия остановлена до первого матча.\"}".to_string();
+    }
+    let meta = report::Meta {
+        a,
+        b,
+        best_of: cfg.best_of,
+        seed: cfg.seed,
+        threads,
+        seconds,
+    };
+    format!(
+        "{{\"report\":{},\"text\":{}}}",
+        report::json(tot, &meta),
+        jstr(&report::text(tot, &meta))
+    )
 }
 
 /// One match as the page set it up: its score, and every point to replay in 3D.

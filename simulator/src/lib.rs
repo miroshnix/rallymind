@@ -26,4 +26,5 @@ pub mod stats;
 pub mod strokes;
 pub mod tactics;
 pub mod vec3;
+pub mod web;
 pub mod whatif;

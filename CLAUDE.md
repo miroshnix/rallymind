@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-RallyMind is a table tennis project in two parts. `simulator/` is `ttsim`, a Rust match simulator with no dependencies, plus the browser simulator in `simulator/viewer/app` that `ttsim serve` serves. `serve/` is a serve reference built in Blender: Fan Zhendong's pendulum backspin serve, captured from a broadcast video. Each part's README (in Russian) is the reference for its numbers, pipeline and commands. Read it rather than guessing.
+RallyMind is a table tennis project in two parts. `simulator/` is `ttsim`, a Rust match simulator with no dependencies, plus the browser simulator in `simulator/viewer/app` that `ttsim serve` serves. Without the server, as on a static host, the page runs `ttsim` compiled to WebAssembly in workers (`src/web.rs`, `viewer/app/js/local.js`). `serve/` is a serve reference built in Blender: Fan Zhendong's pendulum backspin serve, captured from a broadcast video. Each part's README (in Russian) is the reference for its numbers, pipeline and commands. Read it rather than guessing.
 
 ## Conventions
 
@@ -27,7 +27,11 @@ cargo build --release && cargo test --release
 ./target/release/ttsim serve --port 8765          # the browser simulator on 127.0.0.1
 node viewer/check.mjs REPLAY.json [1-20]          # checks the motion of a replay without a browser (NO_CLIP=1: serves as before the clip)
 cargo run --release --example calib               # calibration against elite statistics
+viewer/build_web.sh                               # WebAssembly build for the page without a server: viewer/app/wasm/ttsim.wasm (not in git)
+node viewer/check_web.mjs                         # the WebAssembly build against ttsim serve (it starts the server itself)
 ```
+
+The WebAssembly build needs rustup's `wasm32-unknown-unknown` target; Homebrew's Rust has none, so rustup is installed keg-only (`/opt/homebrew/opt/rustup/bin/rustup`) and `build_web.sh` uses its compiler, while native builds stay on Homebrew's. After a change to `serve.rs` or to what a match or a series answers, rebuild it and run `check_web.mjs`: the page without a server must answer as `ttsim serve` does. Numbers may differ in the last printed digit (WebAssembly's own `sin`, `exp`); anything else is a bug.
 
 The other examples: `moves` (footwork), `reads` (perception), `choices` (tactics by game) and `layouts` (the two luck layouts).
 

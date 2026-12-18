@@ -1,9 +1,11 @@
 // The simulator in the browser: pick the two players (their style, hand, every stroke's power,
 // spin and precision, their body, head and character), play a match or run a series on
-// `ttsim serve`, and watch every point of the match in 3D.
+// `ttsim serve` (or, without it, in the browser: local.js), and watch every point of the match
+// in 3D.
 import { View } from "./view3d.js";
 import { Sound } from "./sound.js";
 import { Rig, attachClip, adaptServes } from "./motion.js";
+import { Local } from "./local.js";
 
 const $ = (s, root = document) => root.querySelector(s);
 const num = (v, d = 0) => Number(v).toLocaleString("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -46,7 +48,12 @@ const clipRig = Promise.all(["assets/rig.json", "assets/serve_pendulum.json"].ma
     return null;
   });
 
+// Without `ttsim serve` (on a static host) the simulator compiled to WebAssembly answers the same
+// calls in the browser.
+let local = null;
+
 async function api(path, body) {
+  if (local) return local.call(path, body);
   const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : undefined);
   const j = await r.json().catch(() => ({ error: `${r.status} ${r.statusText}` }));
   if (!r.ok) throw new Error(j.error ?? `${r.status}`);
@@ -864,14 +871,25 @@ function frame(now) {
   }
 }
 
+/** The player types: from `ttsim serve` when the page came from it (its API answers with JSON,
+ *  where a static host answers with a page of its own or nothing), else from the simulator in
+ *  the browser, which answers every call from then on. */
+async function playerTypes() {
+  try {
+    const r = await fetch("/api/players");
+    if (r.ok && (r.headers.get("content-type") ?? "").includes("json")) return await r.json();
+  } catch {
+    // no server
+  }
+  local = new Local();
+  return local.call("/api/players").catch((e) => {
+    throw new Error(`симулятор не загрузился (${e.message}); его собирает viewer/build_web.sh, а без него страницу нужно открывать через «ttsim serve»`);
+  });
+}
+
 async function main() {
   try {
-    const [types] = await Promise.all([
-      api("/api/players").catch((e) => {
-        throw new Error(`сервер не ответил (${e.message}); страницу нужно открывать через «ttsim serve»`);
-      }),
-      view.load((s) => busy(s)),
-    ]);
+    const [types] = await Promise.all([playerTypes(), view.load((s) => busy(s))]);
     S.types = types.players;
     S.kinds = types.kinds;
     for (const pl of view.players) pl.anchor.visible = false;
